@@ -33,7 +33,7 @@ New to AI tools, or handing this to someone who is? Start with [Read This First]
 
 ## Quick Start
 
-You need a Supabase project, an embedding API key (OpenAI by default), and an MCP-capable AI client.
+You need [Node.js](https://nodejs.org) 22 or later, a Supabase project, an embedding API key (OpenAI by default), and an MCP-capable AI client.
 
 ### 1. Set up Supabase
 

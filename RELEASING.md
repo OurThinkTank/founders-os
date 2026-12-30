@@ -18,10 +18,10 @@ Ground rules that apply to every path below:
 
 Driven by `.github/workflows/publish.yml`, which fires when a GitHub release is published.
 
-1. Land everything for the release on `develop` and confirm it is green (`npm test` from the root runs both packages).
+1. Land everything for the release on `develop`, refresh the lock file with `npx -y npm@11 update`, and confirm it is green (`npm test` from the root runs both packages). The lock file is not published, so users always get the newest allowed dependencies. Refreshing it makes the tests run on the same ones.
 2. Open a PR `develop` -> `main` and merge once reviewed.
-3. On `main`, create a GitHub release with a tag of the form `vX.Y.Z` (the leading `v` is stripped by CI).
-4. CI then, in order: syncs all package versions from the tag, runs `npm ci`, builds, runs the tests, stages core, pins mcp-server's core dependency to the exact version, stages mcp-server, and builds the standalone setup page and attaches it to the release as an asset. The run summary lists what to approve.
+3. On `main`, create a GitHub release with a tag of the form `vX.Y.Z` (the leading `v` is stripped by CI). Leave "Set as a pre-release" unchecked: `publish.yml` skips pre-releases, which go through section 3.
+4. CI then, in order: syncs all package versions from the tag, runs `npm ci`, builds, runs the tests, stages core, pins mcp-server's core dependency to the exact version, stages mcp-server, and then, only if all of that worked, builds the standalone setup page and attaches it to the release as an asset. The run summary lists what to approve.
 5. Approve both staged versions with 2FA, **core first, then mcp-server**. Use the Approve action on npmjs.com, or `npm stage list` then `npm stage approve <stage-id>`. Approving mcp-server first would briefly make it installable while its pinned core version is not.
 6. Confirm with `npm view @ourthinktank/founders-os dist-tags`.
 
@@ -80,7 +80,7 @@ Two footguns this flow is built to avoid:
 - `npm publish` applies the `latest` dist-tag even to a prerelease version unless you pass `--tag`. The workflow always passes `--tag` and refuses `latest`, so a prerelease can never become `latest`.
 - A prerelease version (with a hyphen) is not surfaced to plain `npm install` / `@latest` users, so it stays opt-in.
 
-When a prerelease is good, ship the final version through the standard release flow in section 1; the `next` tag can be left to expire or be re-pointed by the next prerelease. Do not promote a prerelease build to `latest` by hand.
+When a prerelease is good, ship the final version through the standard release flow in section 1; then remove the old tag from both packages, because dist-tags do not expire and `@next` would keep installing the old prerelease: `npm dist-tag rm @ourthinktank/founders-os next` and `npm dist-tag rm @ourthinktank/founders-os-core next`. Do not promote a prerelease build to `latest` by hand.
 
 ## Trusted publisher setup
 
@@ -92,7 +92,7 @@ Configured once per package on npmjs.com (package settings, Trusted Publisher, G
 - Environment: none
 - Allowed actions: leave **Allow npm publish** unchecked. Staging is always allowed, and requiring approval is the point. Leave **Allow npm dist-tag** unchecked too; the workflows set the tag at stage time.
 
-Changing this configuration requires interactive 2FA. If a publish fails with a 404 or "access token expired or revoked" on `PUT`, check that the workflow filename here matches the file that ran, that the npm upgrade step printed 11.5.1 or later, and that no `NODE_AUTH_TOKEN` is set in the publish step's environment.
+Changing this configuration requires interactive 2FA. If a publish fails with a 404 or "access token expired or revoked" on `PUT`, check that the workflow filename here matches the file that ran, that the npm upgrade step printed 11.15.0 or later, and that no `NODE_AUTH_TOKEN` is set in the publish step's environment.
 
 ## Rejecting a staged version
 
@@ -100,4 +100,4 @@ If a staged version is wrong, reject it with 2FA (on npmjs.com or `npm stage rej
 
 ## Manual fallback
 
-If CI is unavailable, the prerelease can be run by hand from a clean `develop` checkout, mirroring the workflow steps: set the version on root + both packages, `npm ci`, `npm run build`, `npm test`, `npm publish -w packages/core --tag next --provenance`, pin mcp-server's core dep to the exact version, then `npm publish -w packages/mcp-server --tag next --provenance`. A manual publish runs as a maintainer logged in with `npm login` and 2FA, not with a token, and cannot carry provenance (that only comes from CI).
+If CI is unavailable, the prerelease can be run by hand from a clean `develop` checkout, mirroring the workflow steps: set the version on root + both packages, `npm ci`, `npm run build`, `npm test`, `npm publish -w packages/core --tag next`, pin mcp-server's core dep to the exact version, then `npm publish -w packages/mcp-server --tag next`. A manual publish runs as a maintainer logged in with `npm login` and 2FA, not with a token, and cannot carry provenance (that only comes from CI), so leave out `--provenance`.

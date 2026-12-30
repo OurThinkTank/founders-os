@@ -4,7 +4,7 @@
   "display_name": "Founders OS",
   "version": "${VERSION}",
   "description": "CRM, tasks, finances, feeds, and durable memory for founders, running on Postgres you own.",
-  "long_description": "The signals that matter to a founder are rarely in one place. A quiet task, a client nobody has spoken to in nine days, an open invoice. Separately unremarkable. Together, a decision you did not know you needed to make.\n\nFounders OS gives an AI assistant a durable working memory of your business, so it can see those things at once and tell you about them.\n\n## What your assistant can do\n\n**Customers and relationships.** Track customers, contacts, and every interaction. Pull a single card showing everything about an account: open tasks, recent conversations, invoices, history.\n\n**Tasks and playbooks.** Create, assign, link, and complete work. Surface what is overdue, blocked, or quietly stalled. Turn a repeatable process into a playbook and run it.\n\n**Finances.** Accounts, transactions, transfers, categories, and P&L reporting, with per-member access control over who can see what.\n\n**Memory that persists.** Store org-wide and personal knowledge with semantic recall, so context survives across sessions, tools, and teammates instead of dying with a chat window.\n\n**Daily orientation.** Start a session with a briefing that pulls together what fired while you were away, what is stuck, what is coming, and recent activity.\n\n**Feeds and projects.** Subscribe to sources, get briefings, and organize work into projects with real history.\n\n## Your data stays yours\n\nFounders OS runs locally over stdio against a Supabase project you create and control. Nothing is stored on our servers, and there is no account to create with us. If you stop using it, your data is already where it lives: a Postgres database you own, that you can query, export, or take somewhere else. That is a deliberate design choice, not a limitation.\n\n## Setup\n\nYou need a Supabase project and an embedding provider key before first use.\n\n1. Go to https://foundersmcp.com/setup and enter your Supabase credentials and embedding settings. Your credentials never leave the browser.\n2. Run the generated SQL in your Supabase SQL Editor.\n3. Install this extension and paste the values into the fields it prompts for.\n\nIf you install before running the schema, Founders OS will notice and tell you exactly what to do next, rather than failing with a confusing database error.\n\n## Try it\n\n- \"Catch me up\"\n- \"Add Acme Corp as a new prospect\"\n- \"Log a call with Sarah at Acme, we discussed pricing\"\n- \"Create a task to send the proposal by Friday and link it to Acme\"\n- \"What's stuck or overdue?\"\n- \"Show me everything about Acme Corp\"\n- \"Remember for the org: we're targeting SMB fintech this quarter\"\n- \"What can you do?\"\n\n## Requirements\n\n- Node.js 18 or later (bundled with Claude Desktop)\n- A Supabase project\n- An embedding provider: OpenAI, AWS Bedrock, or Ollama\n\nMIT licensed. Source at https://github.com/OurThinkTank/founders-os",
+  "long_description": "The signals that matter to a founder are rarely in one place. A quiet task, a client nobody has spoken to in nine days, an open invoice. Separately unremarkable. Together, a decision you did not know you needed to make.\n\nFounders OS gives an AI assistant a durable working memory of your business, so it can see those things at once and tell you about them.\n\n## What your assistant can do\n\n**Customers and relationships.** Track customers, contacts, and every interaction. Pull a single card showing everything about an account: open tasks, recent conversations, invoices, history.\n\n**Tasks and playbooks.** Create, assign, link, and complete work. Surface what is overdue, blocked, or quietly stalled. Turn a repeatable process into a playbook and run it.\n\n**Finances.** Accounts, transactions, transfers, categories, and P&L reporting, with per-member access control over who can see what.\n\n**Memory that persists.** Store org-wide and personal knowledge with semantic recall, so context survives across sessions, tools, and teammates instead of dying with a chat window.\n\n**Daily orientation.** Start a session with a briefing that pulls together what fired while you were away, what is stuck, what is coming, and recent activity.\n\n**Feeds and projects.** Subscribe to sources, get briefings, and organize work into projects with real history.\n\n## Your data stays yours\n\nFounders OS runs locally over stdio against a Supabase project you create and control. Nothing is stored on our servers, and there is no account to create with us. If you stop using it, your data is already where it lives: a Postgres database you own, that you can query, export, or take somewhere else. That is a deliberate design choice, not a limitation.\n\n## Setup\n\nYou need a Supabase project and an embedding provider key before first use.\n\n1. Go to https://foundersmcp.com/setup and enter your Supabase credentials and embedding settings. Your credentials never leave the browser.\n2. Run the generated SQL in your Supabase SQL Editor.\n3. Install this extension and paste the values into the fields it prompts for.\n\nIf you install before running the schema, Founders OS will notice and tell you exactly what to do next, rather than failing with a confusing database error.\n\n## Try it\n\n- \"Catch me up\"\n- \"Add Acme Corp as a new prospect\"\n- \"Log a call with Sarah at Acme, we discussed pricing\"\n- \"Create a task to send the proposal by Friday and link it to Acme\"\n- \"What's stuck or overdue?\"\n- \"Show me everything about Acme Corp\"\n- \"Remember for the org: we're targeting SMB fintech this quarter\"\n- \"What can you do?\"\n\n## Requirements\n\n- Node.js 22 or later (bundled with Claude Desktop)\n- A Supabase project\n- An embedding provider: OpenAI, AWS Bedrock, or Ollama\n\nMIT licensed. Source at https://github.com/OurThinkTank/founders-os",
   "author": {
     "name": "OurThinkTank",
     "url": "https://foundersmcp.com"
@@ -83,15 +83,15 @@
     "supabase_url": {
       "type": "string",
       "title": "Supabase project URL",
-      "description": "https://your-project.supabase.co",
-      "required": true
+      "description": "Required to use any tool. Looks like https://your-project.supabase.co",
+      "required": false
     },
     "supabase_secret_key": {
       "type": "string",
       "title": "Supabase secret key",
-      "description": "Service-role secret key (starts with sb_secret_). Stored securely by your client and never sent to OurThinkTank.",
+      "description": "Required to use any tool. Service-role secret key (starts with sb_secret_). Stored securely by your client and never sent to OurThinkTank.",
       "sensitive": true,
-      "required": true
+      "required": false
     },
     "company_id": {
       "type": "string",
@@ -164,7 +164,7 @@
       "linux"
     ],
     "runtimes": {
-      "node": ">=18.0.0"
+      "node": ">=22.0.0"
     }
   }
 }

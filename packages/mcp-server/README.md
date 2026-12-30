@@ -10,7 +10,7 @@ Built by [OurThinkTank](https://ourthinktank.com). Docs and setup wizard at [fou
 
 ## Quick start
 
-You need a Supabase project, an embedding API key (OpenAI by default), and an MCP-capable AI client.
+You need [Node.js](https://nodejs.org) 22 or later, a Supabase project, an embedding API key (OpenAI by default), and an MCP-capable AI client.
 
 1. **Database** - the wizard at [foundersmcp.com/setup](https://foundersmcp.com/setup) hands you a ready-to-run `setup.sql` matched to your embedding provider. Run it once in your Supabase SQL Editor.
 
