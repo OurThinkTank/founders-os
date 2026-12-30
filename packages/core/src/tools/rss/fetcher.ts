@@ -58,14 +58,28 @@ export function validateFeedUrl(url: string): void {
   }
 }
 
+const MAX_REDIRECTS = 5;
+
+/** Fetches a URL, checking every redirect target the same way as the URL itself. */
+async function fetchPublic(url: string, init: RequestInit): Promise<Response> {
+  let target = url;
+  for (let i = 0; i <= MAX_REDIRECTS; i++) {
+    validateFeedUrl(target);
+    const response = await fetch(target, { ...init, redirect: "manual" });
+    const location = response.headers.get("location");
+    if (response.status < 300 || response.status >= 400 || !location) return response;
+    await response.body?.cancel();
+    target = new URL(location, target).toString();
+  }
+  throw new Error(`Too many redirects fetching ${url}`);
+}
+
 /**
  * Fetch a single feed URL and return the parsed result.
  * Uses native fetch (Node 18+).
  */
 export async function fetchFeedContent(url: string): Promise<ParsedFeed> {
-  validateFeedUrl(url);
-
-  const response = await fetch(url, {
+  const response = await fetchPublic(url, {
     headers: {
       "User-Agent": "FoundersOS-RSS/0.2 (+https://github.com/ourthinktank/founders-os)",
       Accept: "application/rss+xml, application/atom+xml, application/json, text/xml, */*",

@@ -105,6 +105,7 @@ interface PlaybookRow {
   name: string;
   slug: string;
   description: string | null;
+  archived?: boolean | null;
   created_at: string;
   updated_at: string;
 }
@@ -306,9 +307,9 @@ export const playbookTools: ToolMap = {
     title: "Remove Playbook",
     annotations: DESTRUCTIVE,
     description:
-      "Remove a playbook by archiving (hides from active views, recoverable) or permanently deleting. " +
+      "Remove a playbook by archiving (hides from active views, recoverable) or deleting (recoverable for 30 days). " +
       "On first call, returns a conflict with ARCHIVE / DELETE / CANCEL options. " +
-      "Pass mode after the user decides. Run history is preserved in both cases. " +
+      "Pass `resolution` after the user decides. Run history is preserved in both cases. " +
       "Tasks already created by previous runs are not affected.",
     parameters: z.object({
       playbook_id: z.string().describe("Playbook UUID or slug."),
@@ -353,7 +354,7 @@ export const playbookTools: ToolMap = {
           steps: stepsRes.count ?? 0,
           runs: runsRes.count ?? 0,
         },
-        delete_warning: "All steps will be permanently deleted. Run history references will be unlinked.",
+        delete_warning: "All steps are deleted with it, and restoring it brings them back.",
         before_state: {
           name: pb.name,
           slug: pb.slug,
@@ -684,6 +685,12 @@ export const playbookTools: ToolMap = {
       const userId = ctx.userId;
 
       const playbook = await resolvePlaybook(supabase, playbook_id, companyId);
+      if (playbook.archived) {
+        return {
+          success: false,
+          message: `Playbook "${playbook.name}" is archived. Restore it before running it.`,
+        };
+      }
       const steps = await loadSteps(supabase, playbook.id);
 
       if (steps.length === 0) {
@@ -706,6 +713,12 @@ export const playbookTools: ToolMap = {
             : "No external connectors required.",
       };
 
+      const usesCustomer = steps.some((s) =>
+        /\{\{(customer|contact)\./.test(
+          JSON.stringify([s.title, s.description, s.fallback_task, s.params])
+        )
+      );
+
       // ── Preflight mode: return requirements without executing ──
       if (preflight_only) {
         return {
@@ -713,6 +726,7 @@ export const playbookTools: ToolMap = {
           playbook: { id: playbook.id, name: playbook.name, slug: playbook.slug },
           start_date,
           customer_id: customer_id ?? null,
+          customer_required: usesCustomer,
           total_steps: steps.length,
           native_task_count: steps.filter((s) => s.type === "native_task").length,
           external_action_count: steps.filter((s) => s.type === "external_action").length,
@@ -729,6 +743,15 @@ export const playbookTools: ToolMap = {
           guidance:
             "Preflight complete. Review connector_requirements and step_summary, " +
             "then call run_playbook again without preflight_only: true to execute.",
+        };
+      }
+
+      if (usesCustomer && !customer_id) {
+        return {
+          success: false,
+          message:
+            "This playbook fills in customer details, so it needs a customer. " +
+            "Nothing was created. Run it again with customer_id.",
         };
       }
 
@@ -790,7 +813,7 @@ export const playbookTools: ToolMap = {
       const runId = (run as { id: string }).id;
 
       // ── Execute steps ──────────────────────────────────────
-      const executionLog: Record<string, unknown>[] = [];
+      const executionLog: Record<string, unknown>[] = notes ? [{ note: notes }] : [];
       const createdTasks: Record<string, unknown>[] = [];
       const externalActions: Record<string, unknown>[] = [];
       let hasErrors = false;
@@ -838,13 +861,18 @@ export const playbookTools: ToolMap = {
 
           // Link task to customer. company_id is denormalized onto task_links
           // (migration 032) so reads through the junction can scope directly.
+          let linkError: string | null = null;
           if (customer_id) {
-            await supabase.from("task_links").insert({
+            const { error: linkErr } = await supabase.from("task_links").insert({
               task_id: (task as { id: string }).id,
               entity_type: "customer",
               entity_id: customer_id,
               company_id: companyId,
             });
+            if (linkErr) {
+              hasErrors = true;
+              linkError = `Task created but not linked to the customer: ${linkErr.message}`;
+            }
           }
 
           createdTasks.push(task as Record<string, unknown>);
@@ -856,6 +884,7 @@ export const playbookTools: ToolMap = {
             outcome: "created",
             task_id: (task as { id: string }).id,
             due_date: dueDate,
+            ...(linkError ? { error: linkError } : {}),
           });
 
         } else if (step.type === "external_action") {
@@ -891,7 +920,7 @@ export const playbookTools: ToolMap = {
       // pending execution does not make the run partial — that is expected.
       const finalStatus = hasErrors ? "partial" : "complete";
 
-      await supabase
+      const { error: saveErr } = await supabase
         .from("playbook_runs")
         .update({
           status: finalStatus,
@@ -899,6 +928,10 @@ export const playbookTools: ToolMap = {
           completed_at: new Date().toISOString(),
         })
         .eq("id", runId);
+
+      const saveMsg = saveErr
+        ? ` The run's record could not be saved and still shows as running: ${saveErr.message}. Do not run the playbook again for this.`
+        : "";
 
       const actionMsg =
         externalActions.length > 0
@@ -937,10 +970,11 @@ export const playbookTools: ToolMap = {
         connector_requirements: connectorRequirements,
         execution_log: executionLog,
         has_errors: hasErrors,
-        message: hasErrors
-          ? `Playbook run completed with errors. ${createdTasks.length} task(s) created. ` +
-            `Check execution_log for details. ${actionMsg}`
-          : `Playbook run complete. ${createdTasks.length} task(s) created. ${actionMsg}`,
+        message:
+          (hasErrors
+            ? `Playbook run completed with errors. ${createdTasks.length} task(s) created. ` +
+              `Check execution_log for details. ${actionMsg}`
+            : `Playbook run complete. ${createdTasks.length} task(s) created. ${actionMsg}`) + saveMsg,
       };
     },
   },
@@ -1044,9 +1078,18 @@ export const playbookTools: ToolMap = {
         .int()
         .optional()
         .describe("Updated due offset in days. Pass -1 to clear."),
-      priority: z.enum(["low", "medium", "high", "urgent"]).optional(),
-      connector: z.string().optional(),
-      action: z.string().optional(),
+      priority: z
+        .enum(["low", "medium", "high", "urgent"])
+        .optional()
+        .describe("Updated priority for native_task steps."),
+      connector: z
+        .string()
+        .optional()
+        .describe("Updated MCP connector for external_action steps. Pass empty string to clear."),
+      action: z
+        .string()
+        .optional()
+        .describe("Updated action for external_action steps. Pass empty string to clear."),
       params: z.record(z.unknown()).optional().describe("Updated connector params."),
       fallback_task: z.string().optional().describe("Updated fallback task title."),
     }),
@@ -1126,8 +1169,8 @@ export const playbookTools: ToolMap = {
     annotations: DESTRUCTIVE,
     description:
       "Remove a step from a playbook by archiving (hides from step list, recoverable) " +
-      "or permanently deleting. On first call, returns a conflict with ARCHIVE / DELETE / CANCEL options. " +
-      "Pass mode after the user decides. Tasks already created by previous runs are not affected.",
+      "or deleting (recoverable for 30 days). On first call, returns a conflict with ARCHIVE / DELETE / CANCEL options. " +
+      "Pass `resolution` after the user decides. Tasks already created by previous runs are not affected.",
     parameters: z.object({
       step_id: z.string().uuid().describe("Playbook step UUID to remove."),
       ...removeResolutionParams,

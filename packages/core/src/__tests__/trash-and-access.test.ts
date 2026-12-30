@@ -167,13 +167,12 @@ describe("transfers", () => {
     expect(balances()).toEqual([-500, 500]);
   });
 
-  it.each([1, 2])("leaves everything in the trash when balance update %i fails", async (failOn) => {
+  it("changes nothing when the restore fails", async () => {
     await transfer(500, "payroll");
     await remove("tx-1");
     const rpc = db.rpc;
-    let calls = 0;
     db.rpc = async (name, params) =>
-      name === "restore_financial_transaction_balance" && ++calls === failOn
+      name === "restore_financial_transactions"
         ? { data: null, error: { message: "timeout" } }
         : rpc(name, params);
     await expect(

@@ -238,19 +238,20 @@ export const feedTools: ToolMap = {
     title: "Pin Feed",
     annotations: EDIT,
     description:
-      "Pin a feed so it appears in the morning briefing. Pinned feeds are fetched " +
-      "during session start to generate headline summaries.",
+      "Pin a feed so its headlines appear in get_feed_briefing.",
     parameters: PinFeedInput,
     handler: async (ctx: ToolContext, { feed_id }: { feed_id: string }) => {
       const supabase = ctx.db;
-      const { error } = await supabase
+      const { data, error } = await supabase
         .from("feeds")
         .update({ pinned: true })
         .eq("id", feed_id)
         .eq("company_id", ctx.companyId)
-        .eq("user_id", ctx.userId);
+        .eq("user_id", ctx.userId)
+        .select("id");
 
       if (error) throw new Error(`Failed to pin feed: ${error.message}`);
+      if (!data?.length) throw new Error("Feed not found or not subscribed.");
       return { success: true, message: "Feed pinned. It will now appear in your morning briefing." };
     },
   },
@@ -262,19 +263,21 @@ export const feedTools: ToolMap = {
     title: "Unpin Feed",
     annotations: EDIT,
     description:
-      "Unpin a feed so it no longer appears in the morning briefing. " +
-      "The feed remains subscribed - you just won't see headlines in session start.",
+      "Unpin a feed so its headlines no longer appear in get_feed_briefing. " +
+      "The feed remains subscribed.",
     parameters: PinFeedInput, // same shape - just needs feed_id
     handler: async (ctx: ToolContext, { feed_id }: { feed_id: string }) => {
       const supabase = ctx.db;
-      const { error } = await supabase
+      const { data, error } = await supabase
         .from("feeds")
         .update({ pinned: false })
         .eq("id", feed_id)
         .eq("company_id", ctx.companyId)
-        .eq("user_id", ctx.userId);
+        .eq("user_id", ctx.userId)
+        .select("id");
 
       if (error) throw new Error(`Failed to unpin feed: ${error.message}`);
+      if (!data?.length) throw new Error("Feed not found or not subscribed.");
       return { success: true, message: "Feed unpinned. It will no longer appear in your morning briefing." };
     },
   },

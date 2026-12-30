@@ -72,12 +72,12 @@ export const contactTools = {
     description: "Update a contact's details.",
     parameters: z.object({
       contact_id: z.string().uuid().describe("Contact UUID"),
-      first_name: z.string().optional(),
-      last_name: z.string().optional(),
-      email: z.string().email().optional(),
-      phone: z.string().optional(),
-      role: z.string().optional(),
-      is_primary: z.boolean().optional(),
+      first_name: z.string().optional().describe("New first name"),
+      last_name: z.string().optional().describe("New last name"),
+      email: z.string().email().optional().describe("New email address"),
+      phone: z.string().optional().describe("New phone number"),
+      role: z.string().optional().describe("New role at the organization"),
+      is_primary: z.boolean().optional().describe("Whether this is the primary contact for the organization"),
     }),
     handler: async (ctx: ToolContext, params: { contact_id: string; [key: string]: unknown }) => {
       const { contact_id, ...updates } = params;
@@ -127,7 +127,7 @@ export const contactTools = {
     title: "Search Contacts",
     annotations: READ_ONLY,
     description:
-      "Search for contacts by name, email, phone, or role. Returns matching contacts with their customer/organization info. Use this when someone asks about a person by name.",
+      "Search for contacts by name, email, phone, or role. Every word in the query must match. Returns matching contacts with their customer/organization info. Use this when someone asks about a person by name.",
     parameters: z.object({
       query: z.string().describe("Search text (searches first name, last name, email, phone, role)"),
       limit: z.number().min(1).max(50).default(10).describe("Max results to return"),
@@ -138,31 +138,24 @@ export const contactTools = {
       const limit = params.limit || 10;
       const parts = q.split(/\s+/).filter(Boolean);
 
-      const filters = [
-        `first_name.ilike.%${q}%`,
-        `last_name.ilike.%${q}%`,
-        `email.ilike.%${q}%`,
-        `phone.ilike.%${q}%`,
-        `role.ilike.%${q}%`,
-      ];
-
-      if (parts.length >= 2) {
-        for (const part of parts) {
-          filters.push(`first_name.ilike.%${part}%`);
-          filters.push(`last_name.ilike.%${part}%`);
-        }
-      }
-
-      const { data, error } = await ctx.db
+      let search = ctx.db
         .from("contacts")
         .select("*, customers(id, organization_name, customer_type, customer_phase, city, state, tags)")
         .eq("company_id", ctx.companyId)
         .eq("is_active", true)
         .is("deleted_at", null)
         .is("customers.deleted_at", null)
-        .or(filters.join(","))
         .order("last_name")
         .limit(limit);
+      // Every word has to match, in any of these fields.
+      for (const part of parts) {
+        search = search.or(
+          ["first_name", "last_name", "email", "phone", "role"]
+            .map((field) => `${field}.ilike.%${part}%`)
+            .join(",")
+        );
+      }
+      const { data, error } = await search;
 
       if (error) throw new Error(`Search failed: ${error.message}`);
 
@@ -188,9 +181,9 @@ export const contactTools = {
     title: "Remove Contact",
     annotations: DESTRUCTIVE,
     description:
-      "Remove a contact by archiving (marks as inactive, recoverable) or permanently deleting. " +
+      "Remove a contact by archiving (marks as inactive, recoverable) or deleting (recoverable for 30 days). " +
       "On first call, returns a `conflict` with ARCHIVE / DELETE / CANCEL options. " +
-      "Pass mode after the user decides. Interaction history referencing this contact is preserved on archive.",
+      "Pass `resolution` after the user decides. Interaction history referencing this contact is preserved on archive.",
     parameters: z.object({
       contact_id: z.string().uuid().describe("Contact UUID to remove."),
       ...removeResolutionParams,

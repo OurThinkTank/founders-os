@@ -24,10 +24,11 @@
 // Pattern A (stateless) - each handler creates its own DB client.
 // ============================================================
 
+import { requireOk } from "../results.js";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 import { registerToolMap, type ToolMap } from "../register.js";
-import { getLocalDateStr, getLocalTime, getTimeOfDay, getLocalTimezone } from "../dates.js";
+import { endOfDateFilter, getLocalDateStr, getLocalTime, getTimeOfDay, getLocalTimezone } from "../dates.js";
 import { visibleTasks, taskVisibilityFilter } from "../filters.js";
 import { getFinancialAccess, financialPermissionError } from "../financial/access.js";
 import { RENDERING_CONTRACT, RENDERING_CONTRACT_VERSION } from "../../contract.js";
@@ -35,7 +36,7 @@ import { getSchemaHint } from "../../schema-state.js";
 import type { Render } from "../../types/render.js";
 import type { ToolContext } from "../../types/context.js";
 import { conflict } from "../conflict.js";
-import { ADDITIVE, READ_ONLY } from "../annotations.js";
+import { READ_ONLY } from "../annotations.js";
 
 // Note: getFinancialAccess() (financial/access.js) still reads env vars
 // directly. Its ctx refactor is deferred — see oss-launch-plan.md
@@ -276,13 +277,14 @@ export const surfaceTools: ToolMap = {
         const attributedCustomerId =
           (data as { customer_id?: string | null } | null)?.customer_id ?? null;
         if (attributedCustomerId) {
-          const { data: cust } = await ctx.db
+          const { data: cust, error: custErr } = await ctx.db
             .from("customers")
             .select("id, organization_name")
             .eq("id", attributedCustomerId)
             .eq("company_id", ctx.companyId)
             .is("deleted_at", null)
-            .single();
+            .maybeSingle();
+          requireOk("the transaction's customer", { error: custErr });
           (entity as Record<string, unknown>).customer = cust ?? null;
         }
       }
@@ -291,31 +293,33 @@ export const surfaceTools: ToolMap = {
       // company_id directly (migration 032), so the junction read scopes
       // without joining tasks; the tasks read then scopes again as a
       // belt-and-suspenders against an inconsistent task_links row.
-      const { data: linkRows } = await ctx.db
+      const { data: linkRows, error: linkErr } = await ctx.db
         .from("task_links")
         .select("task_id")
         .eq("entity_type", entity_type)
         .eq("entity_id", entity_id)
         .eq("company_id", ctx.companyId);
+      requireOk("linked tasks", { error: linkErr });
 
       const taskIds = (linkRows ?? []).map((r: { task_id: string }) => r.task_id);
 
       let openTasks: unknown[] = [];
       if (taskIds.length > 0) {
-        const { data } = await visibleTasks(
+        const { data, error } = await visibleTasks(
           ctx,
           "id, title, status, priority, assigned_to, due_date, tags, blocked_by_task_id"
         )
           .in("id", taskIds)
           .neq("status", "done")
           .order("due_date", { ascending: true, nullsFirst: false });
+        requireOk("linked tasks", { error });
         openTasks = data ?? [];
       }
 
       // 3. Recent interactions (for customer and contact types)
       let recentInteractions: unknown[] = [];
       if (entity_type === "customer") {
-        const { data } = await ctx.db
+        const { data, error } = await ctx.db
           .from("interactions")
           .select("id, interaction_type, subject, interaction_date")
           .eq("customer_id", entity_id)
@@ -323,9 +327,10 @@ export const surfaceTools: ToolMap = {
           .is("deleted_at", null)
           .order("interaction_date", { ascending: false })
           .limit(5);
+        requireOk("recent interactions", { error });
         recentInteractions = data ?? [];
       } else if (entity_type === "contact") {
-        const { data } = await ctx.db
+        const { data, error } = await ctx.db
           .from("interactions")
           .select("id, interaction_type, subject, interaction_date")
           .eq("contact_id", entity_id)
@@ -333,6 +338,7 @@ export const surfaceTools: ToolMap = {
           .is("deleted_at", null)
           .order("interaction_date", { ascending: false })
           .limit(5);
+        requireOk("recent interactions", { error });
         recentInteractions = data ?? [];
       }
 
@@ -348,7 +354,7 @@ export const surfaceTools: ToolMap = {
         const txSelect = "id, description, amount, date, customer_id, financial_categories(name)";
 
         // 4a. Direct attribution.
-        const { data: directTx } = await ctx.db
+        const { data: directTx, error: directErr } = await ctx.db
           .from("financial_transactions")
           .select(txSelect)
           .eq("company_id", ctx.companyId)
@@ -359,18 +365,24 @@ export const surfaceTools: ToolMap = {
           .order("date", { ascending: false })
           .limit(10);
 
+        requireOk("transactions", { error: directErr });
+
         // 4b. Legacy task-mediated: transactions linked to the same tasks as this customer.
-        const { data: txLinks } = await ctx.db
-          .from("task_links")
-          .select("entity_id")
-          .in("task_id", taskIds.length > 0 ? taskIds : ["__none__"])
-          .eq("entity_type", "transaction")
-          .eq("company_id", ctx.companyId);
+        const { data: txLinks, error: txLinkErr } =
+          taskIds.length > 0
+            ? await ctx.db
+                .from("task_links")
+                .select("entity_id")
+                .in("task_id", taskIds)
+                .eq("entity_type", "transaction")
+                .eq("company_id", ctx.companyId)
+            : { data: [], error: null };
+        requireOk("transactions", { error: txLinkErr });
         const txIds = (txLinks ?? []).map((r: { entity_id: string }) => r.entity_id);
 
         let mediatedTx: unknown[] = [];
         if (txIds.length > 0) {
-          const { data } = await ctx.db
+          const { data, error } = await ctx.db
             .from("financial_transactions")
             .select(txSelect)
             .eq("company_id", ctx.companyId)
@@ -380,6 +392,7 @@ export const surfaceTools: ToolMap = {
             .is("financial_categories.deleted_at", null)
             .order("date", { ascending: false })
             .limit(10);
+          requireOk("transactions", { error });
           mediatedTx = data ?? [];
         }
 
@@ -679,11 +692,12 @@ export const surfaceTools: ToolMap = {
       const taskIds = completedTasks.map((t: { id: string }) => t.id);
       let notesByTask: Record<string, string[]> = {};
       if (taskIds.length > 0) {
-        const { data: notes } = await ctx.db
+        const { data: notes, error: notesErr } = await ctx.db
           .from("task_notes")
           .select("task_id, note")
           .in("task_id", taskIds)
           .order("created_at", { ascending: false });
+        requireOk("task notes", { error: notesErr });
         for (const n of (notes ?? []) as { task_id: string; note: string }[]) {
           if (!notesByTask[n.task_id]) notesByTask[n.task_id] = [];
           notesByTask[n.task_id].push(n.note);
@@ -876,6 +890,19 @@ export const surfaceTools: ToolMap = {
         blockedQuery.limit(20),
         overdueQuery.limit(20),
       ]);
+      requireOk("stuck tasks", staleRes, blockedRes, overdueRes);
+
+      const blockerIds = ((blockedRes.data ?? []) as { blocked_by_task_id: string | null }[])
+        .map((t) => t.blocked_by_task_id)
+        .filter((id): id is string => Boolean(id));
+      const doneBlockers = new Set<string>();
+      if (blockerIds.length > 0) {
+        const { data, error } = await visibleTasks(ctx, "id")
+          .in("id", blockerIds)
+          .eq("status", "done");
+        requireOk("blocking tasks", { error });
+        for (const t of data ?? []) doneBlockers.add(t.id);
+      }
 
       type StuckTask = {
         id: string;
@@ -928,6 +955,10 @@ export const surfaceTools: ToolMap = {
       }
 
       for (const task of (blockedRes.data ?? []) as StuckTask[]) {
+        if (task.blocked_by_task_id && doneBlockers.has(task.blocked_by_task_id)) {
+          addItem(task, "Blocked, but its blocker is done", "Move it to to-do");
+          continue;
+        }
         const action = task.blocked_by_task_id
           ? `Resolve blocking task or clear the dependency`
           : task.blocked_reason
@@ -1004,7 +1035,7 @@ export const surfaceTools: ToolMap = {
   // ──────────────────────────────────────────────────────────
   checkpoint: {
     title: "Checkpoint",
-    annotations: ADDITIVE,
+    annotations: READ_ONLY,
     description:
       "End-of-session bookend to get_session_start. Call when the user says 'checkpoint', " +
       "'let's checkpoint', or 'wrap up this session'. Returns the ordered checkpoint procedure " +
@@ -1226,7 +1257,8 @@ export const surfaceTools: ToolMap = {
       "Chronological timeline of stored memories for a single project. Use to review " +
       "how a project has progressed over time, to answer 'where did we leave off', or " +
       "to assemble a project narrative. Defaults to checkpoint entries (kind='checkpoint'); " +
-      "pass kind='all' to include every memory for the project. Ordered newest-first. " +
+      "pass kind='all' to include every memory for the project. Shows only your own entries " +
+      "unless author='anyone'. Ordered newest-first. " +
       "This is the chronological companion to memory_recall, which is semantic and ranked. " +
       "Response includes a render field with tiered rendering guidance - check it before composing your reply.",
     parameters: z.object({
@@ -1314,7 +1346,7 @@ export const surfaceTools: ToolMap = {
       }
 
       if (from_date) q = q.gte("created_at", from_date);
-      if (to_date) q = q.lte("created_at", to_date);
+      if (to_date) q = q.lte("created_at", endOfDateFilter(to_date));
 
       const { data, error } = await q
         .order("created_at", { ascending: false })
@@ -1404,7 +1436,7 @@ export const surfaceTools: ToolMap = {
       "team wording. intent defaults to 'show' (return the checkpoint to display); " +
       "pass intent='resume' to pick up the work - on resume into a genuinely " +
       "ambiguous target the tool returns a conflict to disambiguate rather than " +
-      "guessing. Response includes a render field with tiered rendering guidance - " +
+      "guessing; retry with the picked checkpoint_id. Response includes a render field with tiered rendering guidance - " +
       "check it before composing your reply.",
     parameters: z.object({
       project: z
@@ -1438,17 +1470,27 @@ export const surfaceTools: ToolMap = {
         .max(10)
         .optional()
         .describe("Max ranked candidates to return (1-10). Defaults to 5."),
+      checkpoint_id: z
+        .string()
+        .uuid()
+        .optional()
+        .describe(
+          "Return this exact checkpoint. Pass the one the user picked from a disambiguation " +
+          "conflict; project and author are then ignored."
+        ),
     }),
     handler: async (ctx: ToolContext, {
       project,
       author = "me",
       intent = "show",
       limit = 5,
+      checkpoint_id,
     }: {
       project?: string;
       author?: "me" | "anyone";
       intent?: "show" | "resume";
       limit?: number;
+      checkpoint_id?: string;
     }) => {
       const isGlobal = !project;
       const nowMs = Date.now();
@@ -1471,8 +1513,12 @@ export const surfaceTools: ToolMap = {
         .eq("company_id", ctx.companyId)
         .eq("metadata->>kind", "checkpoint")
         .or(`user_id.eq.${ctx.userId},user_id.eq.org`);
-      if (project) q = q.eq("project", project);
-      if (author === "me") q = q.eq("created_by", ctx.userId);
+      if (checkpoint_id) {
+        q = q.eq("id", checkpoint_id);
+      } else {
+        if (project) q = q.eq("project", project);
+        if (author === "me") q = q.eq("created_by", ctx.userId);
+      }
 
       const { data, error } = await q
         .order("created_at", { ascending: false })
@@ -1487,6 +1533,8 @@ export const surfaceTools: ToolMap = {
         created_by: string | null;
         metadata: Record<string, unknown> | null;
       }>;
+
+      if (checkpoint_id && rows.length === 0) throw new Error("Checkpoint not found.");
 
       const scopeLabel = isGlobal ? "global" : project!;
 
@@ -1579,7 +1627,7 @@ export const surfaceTools: ToolMap = {
         runnerUp.project !== top.project &&
         daysBetween(top.created_at, runnerUp.created_at) <= LAST_CHECKPOINT_NEAR_TIE_DAYS;
       const staleTop = ageDays(top.created_at) > LAST_CHECKPOINT_STALE_DAYS;
-      const needs_disambiguation = crossProjectNearTie || staleTop;
+      const needs_disambiguation = !checkpoint_id && (crossProjectNearTie || staleTop);
 
       // Ask vs answer, keyed on intent. resume into real ambiguity with 2+ real
       // candidates => stop and let the user pick (a wrong resume is costly). show,
@@ -1593,7 +1641,7 @@ export const surfaceTools: ToolMap = {
             label:
               `${c.project ?? "(no project)"} - ${c.created_at.slice(0, 10)} ` +
               `(${c.age_days}d ago): ${c.excerpt}`,
-            value: { id: c.id, project: c.project },
+            value: { checkpoint_id: c.id, intent: "resume" },
           })),
           {
             scope: scopeLabel,

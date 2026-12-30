@@ -6,7 +6,7 @@ Founders OS gives you a complete business context - CRM, projects, tasks, financ
 
 Built by [OurThinkTank](https://ourthinktank.com). Docs and setup wizard at [foundersmcp.com](https://foundersmcp.com). Source on [GitHub](https://github.com/OurThinkTank/founders-os).
 
-92 tools across 12 modules: CRM, tasks, projects, playbooks, tags, financial ledger with P&L, RSS/Atom feeds, semantic memory (pgvector), cross-domain surfaces, members, audit + restore, and diagnostics.
+102 tools across 12 modules: CRM, tasks, projects, playbooks, tags, finances with P&L, RSS/Atom feeds, semantic memory (pgvector), cross-domain surfaces, members, audit + restore, and diagnostics.
 
 ## Quick start
 

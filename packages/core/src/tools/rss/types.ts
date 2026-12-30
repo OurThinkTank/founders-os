@@ -42,7 +42,7 @@ export const ListFeedsInput = z.object({
 });
 
 export const PinFeedInput = z.object({
-  feed_id: z.string().uuid().describe("UUID of the feed to pin/unpin"),
+  feed_id: z.string().uuid().describe("UUID of the feed"),
 });
 
 export const GetFeedItemsInput = z.object({

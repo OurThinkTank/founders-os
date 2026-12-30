@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { getLocalDateStr } from "../dates.js";
 import { visibleTasks } from "../filters.js";
+import { requireOk } from "../results.js";
 import type { Render } from "../../types/render.js";
 import type { ToolContext } from "../../types/context.js";
 import { READ_ONLY } from "../annotations.js";
@@ -10,8 +11,9 @@ export const dashboardTools = {
     title: "Get Dashboard",
     annotations: READ_ONLY,
     description:
-      "Get a CRM dashboard summary: total customers by type and phase, overdue tasks, " +
-      "recent interactions, and upcoming tasks within a 7/14/30-day window. " +
+      "Get a CRM dashboard summary: total customers by type and phase, interactions from the last " +
+      "7 days, and customer-linked tasks that are overdue or due within a 7/14/30-day window. " +
+      "For all tasks, use get_task_summary. " +
       "Response includes a render field with tiered rendering guidance - check it before composing your reply.",
     parameters: z.object({
       days: z
@@ -78,6 +80,15 @@ export const dashboardTools = {
           .order("due_date", { ascending: true }),
       ]);
 
+      requireOk(
+        "the dashboard",
+        customersRes,
+        customerLinkedIdsRes,
+        recentInteractionsRes,
+        customersByTypeRes,
+        allOpenTasksRes
+      );
+
       // Get customer-linked task IDs
       const linkedTaskIds = (customerLinkedIdsRes.data ?? []).map(
         (r: { task_id: string }) => r.task_id
@@ -93,7 +104,7 @@ export const dashboardTools = {
               .neq("status", "done")
               .order("due_date", { ascending: true })
               .limit(10)
-          : Promise.resolve({ data: [] }),
+          : Promise.resolve({ data: [], error: null }),
 
         linkedTaskIds.length > 0
           ? visibleTasks(ctx, "*, task_links!inner(entity_type, entity_id)")
@@ -103,8 +114,10 @@ export const dashboardTools = {
               .neq("status", "done")
               .order("due_date", { ascending: true })
               .limit(10)
-          : Promise.resolve({ data: [] }),
+          : Promise.resolve({ data: [], error: null }),
       ]);
+
+      requireOk("the dashboard", overdueRes, upcomingRes);
 
       // Build customer type/phase counts
       const typeCounts: Record<string, number> = {};

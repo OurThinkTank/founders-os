@@ -1,3 +1,4 @@
+import { requireOk } from "../results.js";
 import { z } from "zod";
 import { detectFirstRun, FIRST_RUN_HINT } from "../first-run.js";
 import { sanitizeSearchQuery } from "../../utils/sanitize.js";
@@ -186,6 +187,7 @@ export const customerTools = {
       ]);
 
       if (customerRes.error) throw new Error(`Customer not found: ${customerRes.error.message}`);
+      requireOk("customer details", contactsRes, interactionsRes, openTasksRes);
 
       const openTasks = (openTasksRes.data || [])
         .map((row: { tasks: unknown }) => row.tasks)
@@ -206,20 +208,23 @@ export const customerTools = {
     description: "Update fields on an existing customer record.",
     parameters: z.object({
       customer_id: z.string().uuid().describe("Customer UUID"),
-      organization_name: z.string().optional(),
-      customer_type: z.enum(["client", "partner", "vendor", "investor", "other"]).optional(),
+      organization_name: z.string().optional().describe("New organization name"),
+      customer_type: z
+        .enum(["client", "partner", "vendor", "investor", "other"])
+        .optional()
+        .describe("Type of relationship"),
       customer_phase: z
         .enum(["prospect", "lead", "opportunity", "customer", "renewal", "churned", "inactive"])
         .optional()
         .describe("Lifecycle phase"),
-      address_line1: z.string().optional(),
-      address_line2: z.string().optional(),
-      city: z.string().optional(),
-      state: z.string().optional(),
-      zip: z.string().optional(),
-      website: z.string().optional(),
-      notes: z.string().optional(),
-      tags: z.array(z.string()).optional(),
+      address_line1: z.string().optional().describe("Street address"),
+      address_line2: z.string().optional().describe("Suite, unit, or floor"),
+      city: z.string().optional().describe("City"),
+      state: z.string().optional().describe("2-letter state code"),
+      zip: z.string().optional().describe("ZIP code"),
+      website: z.string().optional().describe("Website URL"),
+      notes: z.string().optional().describe("Replaces the existing notes"),
+      tags: z.array(z.string()).optional().describe("Replaces all existing tags"),
     }),
     handler: async (ctx: ToolContext, params: { customer_id: string; [key: string]: unknown }) => {
       const { customer_id, ...updates } = params;
@@ -250,9 +255,10 @@ export const customerTools = {
     title: "Search Customers",
     annotations: READ_ONLY,
     description:
-      "Search customers by name, notes, city, state, or tags. Returns matching customers with summary info.",
+      "Search customers by organization name, city, or state. Use the tag filters to find customers by tag. " +
+      "Notes are not searched. Returns matching customers with summary info.",
     parameters: z.object({
-      query: z.string().describe("Search text (searches organization name, notes, city, state)"),
+      query: z.string().describe("Search text (searches organization name, city, state)"),
       customer_type: z
         .enum(["client", "partner", "vendor", "investor", "other"])
         .optional()
@@ -269,12 +275,21 @@ export const customerTools = {
       const safeQuery = sanitizeSearchQuery(params.query);
 
       let searchStrategy: "fts" | "ilike_fallback" = "fts";
-      let phaseFilterApplied = false;
 
-      let q = ctx.db
-        .from("customer_summary")
-        .select("*")
-        .eq("company_id", ctx.companyId)
+      const tagList = resolveTagList(params.tag, params.tags);
+
+      // Both searches start here, so the filters apply to either one.
+      const filtered = () => {
+        let q = ctx.db.from("customer_summary").select("*").eq("company_id", ctx.companyId);
+        if (params.customer_type) q = q.eq("customer_type", params.customer_type);
+        if (params.customer_phase) q = q.eq("customer_phase", params.customer_phase);
+        if (tagList) {
+          q = params.tag_match === "any" ? q.overlaps("tags", tagList) : q.contains("tags", tagList);
+        }
+        return q;
+      };
+
+      const { data: ftsData, error: ftsError } = await filtered()
         .textSearch(
           "organization_name",
           safeQuery.split(/\s+/).filter(Boolean).join(" & "),
@@ -282,38 +297,14 @@ export const customerTools = {
         )
         .limit(params.limit || 25);
 
-      // Note: customer_phase filter is only applied on the ILIKE fallback path,
-      // not on the FTS path. This is a known limitation surfaced via search_metadata.
-      const { data: ftsData, error: ftsError } = await q;
-
       let results = ftsData;
       if (ftsError || !ftsData?.length) {
         searchStrategy = "ilike_fallback";
-
-        let fallback = ctx.db
-          .from("customer_summary")
-          .select("*")
-          .eq("company_id", ctx.companyId)
+        const { data, error } = await filtered()
           .or(
             `organization_name.ilike.%${safeQuery}%,city.ilike.%${safeQuery}%,state.ilike.%${safeQuery}%`
           )
           .limit(params.limit || 25);
-
-        if (params.customer_type) {
-          fallback = fallback.eq("customer_type", params.customer_type);
-        }
-        if (params.customer_phase) {
-          fallback = fallback.eq("customer_phase", params.customer_phase);
-          phaseFilterApplied = true;
-        }
-        const tagList = resolveTagList(params.tag, params.tags);
-        if (tagList) {
-          fallback = params.tag_match === "any"
-            ? fallback.overlaps("tags", tagList)
-            : fallback.contains("tags", tagList);
-        }
-
-        const { data, error } = await fallback;
         if (error) throw new Error(`Search failed: ${error.message}`);
         results = data;
       }
@@ -321,13 +312,7 @@ export const customerTools = {
       const response: Record<string, unknown> = {
         results: results || [],
         count: results?.length || 0,
-        search_metadata: {
-          search_strategy: searchStrategy,
-          phase_filter_applied: phaseFilterApplied,
-          ...(searchStrategy === "fts" && params.customer_phase
-            ? { note: "customer_phase filter is not applied during full-text search, only on ILIKE fallback." }
-            : {}),
-        },
+        search_metadata: { search_strategy: searchStrategy },
       };
 
       if (await detectFirstRun(ctx.db, ctx.companyId)) {
@@ -343,6 +328,7 @@ export const customerTools = {
     annotations: READ_ONLY,
     description:
       "List customers with optional filters. Returns paginated results with summary info. " +
+      "Inactive (archived) customers are hidden unless you filter by customer_phase='inactive'. " +
       "Response includes a render field with tiered rendering guidance - check it before composing your reply.",
     parameters: z.object({
       customer_type: z
@@ -473,9 +459,9 @@ export const customerTools = {
     title: "Remove Customer",
     annotations: DESTRUCTIVE,
     description:
-      "Remove a customer by archiving (sets phase to inactive, recoverable) or permanently deleting. " +
+      "Remove a customer by archiving (sets phase to inactive, recoverable) or deleting (recoverable for 30 days). " +
       "On first call, returns a `conflict` with ARCHIVE / DELETE / CANCEL options. " +
-      "Pass mode after the user decides. Contacts cascade on delete; history is preserved on archive.",
+      "Pass `resolution` after the user decides. Contacts cascade on delete; history is preserved on archive.",
     parameters: z.object({
       customer_id: z.string().uuid().describe("Customer UUID to remove."),
       ...removeResolutionParams,
@@ -532,7 +518,7 @@ export const customerTools = {
         mode,
         resolution,
         linked_data,
-        delete_warning: "All contacts and interaction history will be permanently deleted.",
+        delete_warning: "All contacts and interaction history are deleted with it, and restoring it brings them back.",
         before_state: {
           organization_name: customer.organization_name,
           customer_phase: customer.customer_phase,

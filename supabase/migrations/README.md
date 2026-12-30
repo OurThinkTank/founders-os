@@ -1,6 +1,7 @@
 # Migrations
 
-This directory is currently empty.
+Files here upgrade an existing database. Run the ones newer than your schema
+version, in order, in the Supabase SQL Editor. `get_version` lists them.
 
 Fresh installs run [`../setup.sql`](../setup.sql) (or use the
 [setup wizard](https://foundersmcp.com/setup), which serves the same file with
@@ -14,7 +15,7 @@ New schema changes ship as numbered migration files here, applied in order on
 existing databases:
 
 - Name files `NNN_short_description.sql`. Numbering continues from the
-  pre-launch internal history; the next number is `038`.
+  pre-launch internal history; the next number is `039`.
 - Make every migration idempotent (`create table if not exists`,
   `create or replace`, guarded `DO` blocks, `on conflict do nothing`). There is
   no migration runner or tracking table on user databases, so "not sure if I
@@ -23,7 +24,7 @@ existing databases:
 
   ```sql
   update founders_os_meta
-    set value = 'NNN', updated_at = now()
+    set value = 'NN', updated_at = now()
     where key = 'schema_version';
   ```
 

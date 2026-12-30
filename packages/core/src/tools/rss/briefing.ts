@@ -23,8 +23,8 @@ export const briefingTools: ToolMap = {
     annotations: READ_ONLY_NETWORK,
     description:
       "Generate a compact headline briefing from pinned feeds for the morning dashboard. " +
-      "Returns one headline per tag, capped at 8 total. Designed to be included in " +
-      "get_session_start without slowing it down. Only fetches pinned feeds. " +
+      "Returns one headline per tag first, then fills up to max_headlines (default 8). " +
+      "get_session_start lists this tool but does not fetch headlines itself. Only fetches pinned feeds. " +
       "Response includes a render field with tiered rendering guidance - check it before composing your reply.",
     parameters: GetFeedBriefingInput,
     handler: async (ctx: ToolContext, { max_headlines = 8 }: { max_headlines?: number }) => {
@@ -42,21 +42,22 @@ export const briefingTools: ToolMap = {
 
       if (error) throw new Error(`Failed to get pinned feeds: ${error.message}`);
 
+      // Get total subscription count for context
+      const { count: totalSubs, error: countErr } = await supabase
+        .from("feeds")
+        .select("id", { count: "exact", head: true })
+        .eq("company_id", companyId)
+        .eq("user_id", userId);
+      if (countErr) throw new Error(`Failed to count feeds: ${countErr.message}`);
+
       if (!pinnedFeeds || pinnedFeeds.length === 0) {
         return {
-          total_subscriptions: 0,
+          total_subscriptions: totalSubs ?? 0,
           pinned_count: 0,
           headlines: [],
           hint: "No pinned feeds. Use pin_feed to add feeds to your morning briefing, or import_starter_feeds to get started.",
         };
       }
-
-      // Get total subscription count for context
-      const { count: totalSubs } = await supabase
-        .from("feeds")
-        .select("id", { count: "exact", head: true })
-        .eq("company_id", companyId)
-        .eq("user_id", userId);
 
       // ── Fetch pinned feeds (parallel, capped at 5 concurrent) ──
       interface FeedWithItems {
@@ -67,6 +68,7 @@ export const briefingTools: ToolMap = {
       }
 
       const feedResults: FeedWithItems[] = [];
+      const failedFeeds: string[] = [];
       const feedList = pinnedFeeds.map((row: Record<string, unknown>) => {
         const catalog = row.feed_catalog as Record<string, unknown> | null;
         return {
@@ -84,11 +86,10 @@ export const briefingTools: ToolMap = {
             return { ...feed, items };
           })
         );
-        for (const result of results) {
-          if (result.status === "fulfilled") {
-            feedResults.push(result.value);
-          }
-        }
+        results.forEach((result, i) => {
+          if (result.status === "fulfilled") feedResults.push(result.value);
+          else failedFeeds.push(chunk[i].title);
+        });
       }
 
       // ── Build headline list: one per tag, then fill remaining slots ──
@@ -175,6 +176,7 @@ export const briefingTools: ToolMap = {
         total_subscriptions: totalSubs ?? 0,
         pinned_count: pinnedFeeds.length,
         headlines,
+        ...(failedFeeds.length > 0 ? { failed_feeds: failedFeeds } : {}),
         hint:
           "Say 'show all tech news' or pick a headline to read more. " +
           "'pin_feed' / 'unpin_feed' to change what appears here.",
@@ -203,7 +205,8 @@ export const briefingTools: ToolMap = {
                   (h) =>
                     `| ${h.tag} | [${h.title}](${h.link ?? ""}) | ${h.feed} |`
                 )
-                .join("\n"),
+                .join("\n") +
+              (failedFeeds.length > 0 ? `\n\n_Could not load: ${failedFeeds.join(", ")}_` : ""),
           },
           do_not: [
             "Do not invent new color meanings; use the standard color conventions.",

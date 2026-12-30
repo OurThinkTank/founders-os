@@ -401,7 +401,7 @@ async function checkActionPermission(
 }
 
 interface RestoreOutcome {
-  status: "restored" | "not_applicable" | "permission_denied" | "not_found" | "parent_in_trash";
+  status: "restored" | "not_applicable" | "permission_denied" | "not_found" | "parent_in_trash" | "name_in_use";
   entity_type: RestorableEntity;
   entity_id: string;
   label: string;
@@ -410,39 +410,72 @@ interface RestoreOutcome {
   data?: Record<string, unknown>;
 }
 
-// Brings back a trashed transaction and re-applies its balance. If the
-// balance update fails, the transaction goes back to the trash.
-async function restoreTransaction(
-  supabase: SupabaseClient,
-  tx: Record<string, unknown>,
-  updates: Record<string, unknown>
-): Promise<Record<string, unknown>> {
-  const { data, error } = await supabase
-    .from("financial_transactions")
-    .update(updates)
-    .eq("id", tx.id as string)
-    .not("deleted_at", "is", null)
-    .select()
-    .single();
-  if (error) throw new Error(`Failed to restore financial_transaction: ${error.message}`);
+// Columns that must be unique among live rows. A name in the trash may have
+// been used again since.
+const UNIQUE_COLUMNS: Partial<Record<RestorableEntity, string>> = {
+  tag: "slug",
+  playbook: "slug",
+  project: "slug",
+  financial_account: "name",
+  financial_category: "name",
+};
 
-  const { error: balErr } = await supabase.rpc("restore_financial_transaction_balance", {
-    p_account_id: tx.account_id,
-    p_amount: tx.amount,
-  });
-  if (balErr) {
-    const { error: undoErr } = await supabase
-      .from("financial_transactions")
-      .update({ deleted_at: tx.deleted_at, archived: tx.archived })
-      .eq("id", tx.id as string);
-    throw new Error(
-      `Could not update the account balance: ${balErr.message}. ` +
-        (undoErr
-          ? `The transaction is restored but the balance is wrong, and undoing it failed: ${undoErr.message}`
-          : "The transaction is still in the trash.")
-    );
-  }
-  return data as Record<string, unknown>;
+async function nameInUseMessage(
+  supabase: SupabaseClient,
+  companyId: string,
+  type: RestorableEntity,
+  entity: Record<string, unknown>
+): Promise<string | null> {
+  const column = UNIQUE_COLUMNS[type];
+  if (!column) return null;
+  // task-visibility-lint: allow - none of these types are tasks
+  const { data, error } = await supabase
+    .from(RESTORE_CONFIG[type].table)
+    .select("id")
+    .eq("company_id", companyId)
+    .eq(column, entity[column] as string)
+    .is("deleted_at", null)
+    .limit(1);
+  if (error) throw new Error(`Failed to check for a name conflict: ${error.message}`);
+  if (!data?.length) return null;
+  const label = type.replace(/_/g, " ");
+  return `Another ${label} is now using this name. Rename that ${label} first, then restore this one.`;
+}
+
+// Restores a project's tag, unless a live tag already has its slug.
+async function restoreProjectTag(supabase: SupabaseClient, companyId: string, slug: string): Promise<void> {
+  const { data, error } = await supabase
+    .from("tag_registry")
+    .select("id, deleted_at")
+    .eq("company_id", companyId)
+    .eq("slug", slug);
+  if (error) throw new Error(`Failed to look up the project's tag: ${error.message}`);
+  const tags = (data ?? []) as { id: string; deleted_at: string | null }[];
+  if (tags.length === 0 || tags.some((t) => !t.deleted_at)) return;
+  const newest = tags.reduce((a, b) => (a.deleted_at! > b.deleted_at! ? a : b));
+  await restoreChildren(supabase, "tag_registry", { id: newest.id });
+}
+
+const CUSTOMER_PHASES = ["prospect", "lead", "opportunity", "customer", "renewal", "churned"];
+
+// The phase a customer had before it was archived, from the audit log.
+async function phaseBeforeArchive(
+  supabase: SupabaseClient,
+  companyId: string,
+  customerId: string
+): Promise<string | null> {
+  const { data, error } = await supabase
+    .from("audit_log")
+    .select("before_state")
+    .eq("company_id", companyId)
+    .eq("entity_type", "customer")
+    .eq("entity_id", customerId)
+    .eq("action", "archive_customer")
+    .order("created_at", { ascending: false })
+    .limit(1);
+  if (error) throw new Error(`Failed to look up the customer's earlier phase: ${error.message}`);
+  const phase = (data?.[0]?.before_state as { customer_phase?: string } | null)?.customer_phase;
+  return phase && CUSTOMER_PHASES.includes(phase) ? phase : null;
 }
 
 // Restores soft-deleted rows that went to the trash with their parent.
@@ -498,10 +531,17 @@ async function restoreOne(
   const beforeState: Record<string, unknown> = {};
   const afterState: Record<string, unknown> = {};
 
+  let note: string | undefined;
   if (isArchived) {
-    updates[config.archiveColumn] = config.activeValue;
+    let activeValue = config.activeValue;
+    if (entity_type === "customer") {
+      const phase = await phaseBeforeArchive(supabase, companyId, entity_id);
+      if (phase) activeValue = phase;
+      else note = `Its earlier phase is not on record, so it was set to "${activeValue}".`;
+    }
+    updates[config.archiveColumn] = activeValue;
     beforeState[config.archiveColumn] = entity[config.archiveColumn];
-    afterState[config.archiveColumn] = config.activeValue;
+    afterState[config.archiveColumn] = activeValue;
   }
 
   if (isSoftDeleted) {
@@ -511,6 +551,9 @@ async function restoreOne(
 
     const blocked = await trashedParentMessage(supabase, entity_type, entity);
     if (blocked) return { status: "parent_in_trash", entity_type, entity_id, label, message: blocked };
+
+    const nameInUse = await nameInUseMessage(supabase, companyId, entity_type, entity);
+    if (nameInUse) return { status: "name_in_use", entity_type, entity_id, label, message: nameInUse };
 
     // Children come back first: if one fails, the parent is still in the
     // trash and the restore can be tried again.
@@ -524,7 +567,7 @@ async function restoreOne(
       await restoreChildren(supabase, "playbook_steps", { playbook_id: entity_id });
     }
     if (entity_type === "project" && entity.slug) {
-      await restoreChildren(supabase, "tag_registry", { company_id: companyId, slug: entity.slug });
+      await restoreProjectTag(supabase, companyId, entity.slug as string);
     }
   }
 
@@ -539,22 +582,13 @@ async function restoreOne(
         return { status: "parent_in_trash", entity_type, entity_id, label, message };
       }
     }
-    restored = await restoreTransaction(supabase, entity, updates);
+    const { data, error } = await supabase.rpc("restore_financial_transactions", {
+      p_company_id: companyId,
+      p_transaction_ids: pair ? [entity_id, pair.id] : [entity_id],
+    });
+    if (error) throw new Error(`Failed to restore the transaction, nothing was changed: ${error.message}`);
+    restored = (data as Record<string, unknown>[]).find((t) => t.id === entity_id) ?? {};
     if (pair) {
-      try {
-        await restoreTransaction(supabase, pair, { deleted_at: null });
-      } catch (e) {
-        const { error: undoErr } = await supabase.rpc("soft_delete_financial_transaction", {
-          p_company_id: companyId,
-          p_transaction_id: entity_id,
-        });
-        throw new Error(
-          `Failed to restore the other side of the transfer: ${(e as Error).message} ` +
-            (undoErr
-              ? `This side is still restored, so balances do not match: ${undoErr.message}`
-              : "This side was put back in the trash.")
-        );
-      }
       await writeAuditLog(ctx, {
         action: "restore_financial_transaction",
         entity_type,
@@ -583,7 +617,7 @@ async function restoreOne(
     after_state: afterState,
   });
 
-  return { status: "restored", entity_type, entity_id, label, restored_from: isSoftDeleted ? "deleted" : "archived", data: restored };
+  return { status: "restored", entity_type, entity_id, label, restored_from: isSoftDeleted ? "deleted" : "archived", message: note, data: restored };
 }
 
 interface PurgeOutcome {
@@ -678,7 +712,7 @@ async function gatherDeleted(
         q = q.eq("company_id", companyId);
       }
       const { data, error } = await q.order("deleted_at", { ascending: false }).limit(500);
-      if (error) return [] as DeletedItem[];
+      if (error) throw new Error(`Failed to list deleted ${type.replace(/_/g, " ")} items: ${error.message}`);
       return (data ?? []).map((r) => toDeletedItem(type, r as unknown as Record<string, unknown>));
     })
   );
@@ -771,7 +805,7 @@ export const restoreTools: ToolMap = {
     annotations: EDIT,
     description:
       "Restore a previously archived or soft-deleted item back to active state. Works for any entity type " +
-      "that supports archiving or deletion: customer, contact, task, tag, playbook, playbook_step, " +
+      "that supports archiving or deletion: customer, contact, interaction, task, tag, playbook, playbook_step, " +
       "project, financial_account, financial_category, financial_transaction. " +
       "Soft-deleted items are automatically purged after 30 days - restore before then to recover. " +
       "Permission rules: org-scoped items can be restored by any company member; " +
@@ -808,7 +842,7 @@ export const restoreTools: ToolMap = {
         entity_id,
         entity_label: out.label,
         restored_from: out.restored_from,
-        message: `"${out.label}" has been restored from ${out.restored_from} state.`,
+        message: `"${out.label}" has been restored from ${out.restored_from} state.${out.message ? ` ${out.message}` : ""}`,
         data: out.data,
       };
     },
@@ -878,7 +912,7 @@ export const restoreTools: ToolMap = {
           const { data, error } = await q
             .order("deleted_at", { ascending: false })
             .limit(50);
-          if (error) return [] as DeletedItem[];
+          if (error) throw new Error(`Failed to list deleted ${type.replace(/_/g, " ")} items: ${error.message}`);
           return (data ?? []).map((r) =>
             toDeletedItem(type, r as unknown as Record<string, unknown>)
           );

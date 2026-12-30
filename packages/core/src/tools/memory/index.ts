@@ -11,6 +11,7 @@
 //   personal — visible only to the caller (user_id stored as FOUNDERS_OS_USER_ID)
 // ============================================================
 
+import { endOfDateFilter } from "../dates.js";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 import type { SupabaseClient } from "@supabase/supabase-js";
@@ -77,16 +78,32 @@ async function checkForDuplicate(
     ? newContent.slice(0, 300) + "..."
     : newContent;
 
+  // Only the creator can update an org memory, so offer it only to them.
+  let canUpdate = scope === "personal";
+  if (!canUpdate) {
+    const { data: existing } = await supabase
+      .from("memories")
+      .select("created_by")
+      .eq("id", top.id)
+      .eq("company_id", companyId)
+      .maybeSingle();
+    canUpdate = existing?.created_by === userId;
+  }
+
   return conflict(
     "ambiguous_input",
     `I found a related memory (${Math.round(top.score * 100)}% similar). ` +
-    `Want to update it, store both, or skip?`,
+    (canUpdate ? `Want to update it, store both, or skip?` : `Want to store both, or skip?`),
     [
-      {
-        key: "update_existing",
-        label: "Update the existing memory with this new version",
-        value: { update_memory_id: top.id },
-      },
+      ...(canUpdate
+        ? [
+            {
+              key: "update_existing",
+              label: "Update the existing memory with this new version (call memory_update)",
+              value: { tool: "memory_update", memory_id: top.id, content: newContent, resolution: "confirm" },
+            },
+          ]
+        : []),
       {
         key: "store_anyway",
         label: "Store as a separate memory (keep both)",
@@ -353,6 +370,7 @@ export const memoryTools: ToolMap = {
       offset?: number;
     }) => {
       const queryEmbedding = await embed(ctx, query);
+      const before = to_date ?? created_before;
 
       const { data, error } = await ctx.db.rpc("match_memories", {
         query_embedding: queryEmbedding,
@@ -364,7 +382,7 @@ export const memoryTools: ToolMap = {
         min_score,
         source_tool_filter: source_tool ?? null,
         created_after_filter: from_date ?? created_after ?? null,
-        created_before_filter: to_date ?? created_before ?? null,
+        created_before_filter: before ? endOfDateFilter(before) : null,
         offset_param: offset,
       });
 
@@ -387,9 +405,10 @@ export const memoryTools: ToolMap = {
     title: "Memory Forget",
     annotations: DESTRUCTIVE,
     description:
-      "Delete a specific memory entry by its ID. " +
-      "For org-scoped memories, a `conflict` response is returned with a preview " +
-      "so the user can confirm. Pass confirm=true to skip the preview on retry.",
+      "Permanently delete a specific memory entry by its ID. It cannot be restored. " +
+      "Personal memories are deleted at once. For org-scoped memories, which only their " +
+      "creator can delete, a `conflict` response is returned with a preview so the user can " +
+      "confirm; retry with resolution='confirm'.",
     parameters: z.object({
       memory_id: z.string().uuid().describe("The UUID of the memory to delete."),
       resolution: z
@@ -485,7 +504,7 @@ export const memoryTools: ToolMap = {
       "Update an existing memory's content in place. Re-embeds the new content " +
       "for accurate future recall. For org-scoped memories, returns a conflict " +
       "preview showing the before/after change for user confirmation. " +
-      "Pass confirm=true to apply after reviewing.",
+      "Retry with resolution='confirm' to apply after reviewing. Only the creator can update an org memory.",
     parameters: z.object({
       memory_id: z.string().uuid().describe("The UUID of the memory to update."),
       content: z
@@ -538,6 +557,14 @@ export const memoryTools: ToolMap = {
 
       if (fetchErr) throw new Error(`Memory not found: ${fetchErr.message}`);
 
+      // Org memories can only be updated by their creator
+      if (mem.scope === "org" && mem.created_by !== userId) {
+        throw new Error(
+          `Cannot update org memory created by another user. ` +
+          `Memory was created by '${mem.created_by}', you are '${userId}'.`
+        );
+      }
+
       // Org-scoped memories require confirmation unless already confirmed
       if (mem.scope === "org" && !confirmed) {
         const beforePreview = mem.content.length > 300
@@ -564,14 +591,6 @@ export const memoryTools: ToolMap = {
             project_before: mem.project,
             project_after: project ?? mem.project,
           }
-        );
-      }
-
-      // Org memories can only be updated by their creator
-      if (mem.scope === "org" && mem.created_by !== userId) {
-        throw new Error(
-          `Cannot update org memory created by another user. ` +
-          `Memory was created by '${mem.created_by}', you are '${userId}'.`
         );
       }
 
@@ -629,8 +648,8 @@ export const memoryTools: ToolMap = {
     title: "Memory Summarize & Store",
     annotations: ADDITIVE,
     description:
-      "Distill a session summary into a memory entry and store it. " +
-      "Pass a full narrative description of what happened — the more detail the better. " +
+      "Store a session summary you have written as a memory entry. The text is saved as given, " +
+      "so include the decisions and context worth keeping. " +
       "Call at the end of meaningful sessions.",
     parameters: z.object({
       session_summary: z

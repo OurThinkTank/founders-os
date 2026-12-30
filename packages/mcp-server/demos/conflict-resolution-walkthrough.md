@@ -665,8 +665,8 @@ Params: { tag_id: <typo_tag_id>, new_name: "demo-typo-test-<run_id>" }
 ### Expected result
 
 A `conflict` response with type `silent_default`. Options:
-- "Rename and propagate to all tasks/customers" (`propagate: true`)
-- "Rename in registry only" (`propagate: false`)
+- "Rename and propagate to all tasks/customers" (`cascade: true`)
+- "Rename in registry only" (`cascade: false`)
 - "Cancel"
 
 ### What to explain after

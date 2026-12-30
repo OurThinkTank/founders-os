@@ -17,6 +17,8 @@
 // contracts, memories, or any future entity type.
 // ============================================================
 
+import { getFinancialAccess } from "../financial/access.js";
+import { requireOk } from "../results.js";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 import { registerToolMap, type ToolMap } from "../register.js";
@@ -26,7 +28,7 @@ import { detectFirstRun, FIRST_RUN_HINT } from "../first-run.js";
 import { getToday, getLocalDateStr, checkDateDay, type Weekday } from "../dates.js";
 import { conflict } from "../conflict.js";
 import { handleRemove, removeResolutionParams, type RemoveMode, type RemoveResolution } from "../remove.js";
-import { tagFilterParams, resolveTagList } from "../filters.js";
+import { requireLiveRow, tagFilterParams, resolveTagList } from "../filters.js";
 import type { Render } from "../../types/render.js";
 import type { ToolContext } from "../../types/context.js";
 import { visibleTasks, findVisibleTask } from "../filters.js";
@@ -120,6 +122,33 @@ const personalAssigneeResolution = z
       "'make_org' saves it as an org task, 'cancel' aborts."
   );
 
+const LINK_TABLES: Partial<Record<EntityType, string>> = {
+  customer: "customers",
+  contact: "contacts",
+  interaction: "interactions",
+  transaction: "financial_transactions",
+};
+
+/** Throws unless the record a task is being linked to exists. Contracts have no table to check. */
+async function requireLinkTarget(ctx: ToolContext, type: EntityType, id: string): Promise<void> {
+  if (type === "transaction" && (await getFinancialAccess(ctx)) === "none") {
+    throw new Error("You don't have access to financial records.");
+  }
+  const table = LINK_TABLES[type];
+  if (table) {
+    await requireLiveRow(ctx, table, id, type[0].toUpperCase() + type.slice(1));
+  } else if (type === "memory") {
+    const { data, error } = await ctx.db
+      .from("memories")
+      .select("id")
+      .eq("id", id)
+      .eq("company_id", ctx.companyId)
+      .or(`user_id.eq.${ctx.userId},user_id.eq.org`)
+      .maybeSingle();
+    if (error || !data) throw new Error(`Memory not found: ${error?.message ?? "no match"}`);
+  }
+}
+
 export const taskTools: ToolMap = {
   // ──────────────────────────────────────────────────────────
   // create_task
@@ -132,7 +161,7 @@ export const taskTools: ToolMap = {
       "Use assigned_to with a FOUNDERS_OS_USER_ID for human assignment, or '@claude' / '@gpt' for AI assignment. " +
       "Optionally link to any FounderOS entity (customer, contact, transaction, etc.) at creation time. " +
       "If the response contains a `conflict` field, the task was NOT created. Present all options to the user " +
-      "using an interactive chooser (AskUserQuestion) if available, then retry with the selected date.",
+      "using an interactive chooser (AskUserQuestion) if available, then retry with the values of the option they pick.",
     parameters: z.object({
       title: z.string().describe("What needs to be done."),
       description: z.string().optional().describe("Additional details or context."),
@@ -185,7 +214,7 @@ export const taskTools: ToolMap = {
         .uuid()
         .optional()
         .describe(
-          "UUID of a task that blocks this one. Sets status to 'blocked' automatically if not already set."
+          "UUID of a task that blocks this one. If status is not also set, a conflict asks which status to start with."
         ),
       links: z
         .array(
@@ -233,6 +262,10 @@ export const taskTools: ToolMap = {
       if (params.blocked_by_task_id) {
         const { error: blockerErr } = await findVisibleTask(ctx, params.blocked_by_task_id);
         if (blockerErr) throw new Error(`Task not found: ${blockerErr.message}`);
+      }
+
+      for (const link of params.links ?? []) {
+        await requireLinkTarget(ctx, link.entity_type, link.entity_id);
       }
 
       // If blocked_by_task_id is set and no explicit status, ask the user
@@ -348,6 +381,8 @@ export const taskTools: ToolMap = {
           .order("created_at", { ascending: true }),
       ]);
 
+      requireOk("task details", linksRes, notesRes);
+
       // If blocked by another task, fetch the blocker's title and status
       let blocked_by: { id: string; title: string; status: string } | null = null;
       if (task.blocked_by_task_id) {
@@ -356,16 +391,17 @@ export const taskTools: ToolMap = {
       }
 
       // Check if any tasks are blocked by this one
-      const { data: dependents } = await visibleTasks(ctx, "id, title, status")
+      const dependentsRes = await visibleTasks(ctx, "id, title, status")
         .eq("blocked_by_task_id", task_id)
         .neq("status", "done");
+      requireOk("task details", dependentsRes);
 
       return {
         task,
         links: (linksRes.data ?? []) as TaskLink[],
         notes: (notesRes.data ?? []) as TaskNote[],
         blocked_by,
-        blocks: dependents ?? [],
+        blocks: dependentsRes.data ?? [],
       };
     },
   },
@@ -380,22 +416,25 @@ export const taskTools: ToolMap = {
       "Update any fields on a task. Only provided fields are changed. " +
       "Setting status to 'done' automatically sets completed_at. " +
       "If the response contains a `conflict` field, the update was NOT applied. Present all options to the user " +
-      "using an interactive chooser (AskUserQuestion) if available, then retry with the selected date.",
+      "using an interactive chooser (AskUserQuestion) if available, then retry with the values of the option they pick.",
     parameters: z.object({
       task_id: z.string().uuid().describe("Task UUID."),
-      title: z.string().optional(),
-      description: z.string().optional(),
+      title: z.string().optional().describe("New title."),
+      description: z.string().optional().describe("New description. Replaces the existing one."),
       status: z
         .enum(["todo", "in_progress", "blocked", "done"])
         .optional()
         .describe("New status."),
-      priority: z.enum(["low", "medium", "high", "urgent"]).optional(),
-      scope: z.enum(["personal", "org"]).optional(),
+      priority: z.enum(["low", "medium", "high", "urgent"]).optional().describe("New priority."),
+      scope: z
+        .enum(["personal", "org"])
+        .optional()
+        .describe("'org' is visible to the team, 'personal' is private to the creator."),
       assigned_to: z
         .string()
         .optional()
         .describe("User ID or '@claude' / '@gpt'. Pass empty string to unassign."),
-      blocked_reason: z.string().optional(),
+      blocked_reason: z.string().optional().describe("Why the task is blocked."),
       due_date: z
         .string()
         .refine((v) => v === "" || /^\d{4}-\d{2}-\d{2}$/.test(v), {
@@ -410,7 +449,7 @@ export const taskTools: ToolMap = {
           "Expected day of the week for due_date. If provided, the server validates it matches. " +
           "Catches errors when converting 'due Thursday' to a date. Mismatch returns the correct day and nearby alternatives."
         ),
-      tags: z.array(z.string()).optional(),
+      tags: z.array(z.string()).optional().describe("Replaces all existing tags."),
       blocked_by_task_id: z
         .string()
         .optional()
@@ -535,7 +574,7 @@ export const taskTools: ToolMap = {
       "Set store_as_memory=true to persist the completion as a memory (org-scoped for an org task, personal for a personal task). " +
       "Returns unblocked_tasks if completing this task unblocks dependent tasks. " +
       "If the task is blocked by an incomplete task, a `conflict` response is returned. " +
-      "Pass force=true to complete anyway after conflict resolution.",
+      "Retry with resolution='confirm' to complete it anyway.",
     parameters: z.object({
       task_id: z.string().uuid().describe("Task UUID to complete."),
       completion_note: z.string().optional()
@@ -665,6 +704,10 @@ export const taskTools: ToolMap = {
       if (unblocked && unblocked.length > 0) {
         result.unblocked_tasks = unblocked;
         result.unblocked_count = unblocked.length;
+        if (unblocked.some((t: { status: string }) => t.status === "blocked")) {
+          result.unblocked_note =
+            "Their blocker is done, but tasks with status 'blocked' stay that way until you change it with update_task.";
+        }
       }
       return result;
     },
@@ -677,9 +720,9 @@ export const taskTools: ToolMap = {
     title: "Remove Task",
     annotations: DESTRUCTIVE,
     description:
-      "Remove a task by archiving (hides from active views, recoverable) or permanently deleting. " +
+      "Remove a task by archiving (hides from active views, recoverable) or deleting (recoverable for 30 days). " +
       "On first call, returns a `conflict` with ARCHIVE / DELETE / CANCEL options. " +
-      "Pass mode after the user decides. Delete removes the task and all its links and notes permanently. " +
+      "Pass `resolution` after the user decides. Links and notes stay with the task, so restoring it brings them back. " +
       "Archive sets archived_at and preserves everything.",
     parameters: z.object({
       task_id: z.string().uuid().describe("Task UUID to remove."),
@@ -717,7 +760,7 @@ export const taskTools: ToolMap = {
         mode,
         resolution,
         linked_data,
-        delete_warning: "All notes, entity links, and dependent task references will be permanently removed.",
+        delete_warning: "Its notes and entity links come back if you restore it.",
         before_state: { title: task.title, status: task.status, scope: task.scope, created_by: task.created_by },
         archiveFn: async () => {
           const { data, error } = await ctx.db
@@ -752,7 +795,7 @@ export const taskTools: ToolMap = {
     title: "List Tasks",
     annotations: READ_ONLY,
     description:
-      "List tasks with rich filtering. Omitting scope returns both org tasks and the caller's personal tasks. " +
+      "List tasks with rich filtering. Done tasks are hidden unless you filter by status='done'. Omitting scope returns both org tasks and the caller's personal tasks. " +
       "Filter by entity_type + entity_id to see tasks linked to a specific customer, transaction, etc. " +
       "Use assigned_to='@claude' to surface the AI work queue. " +
       "Response includes a render field with tiered rendering guidance - check it before composing your reply.",
@@ -833,7 +876,7 @@ export const taskTools: ToolMap = {
     }) => {
       const today = getLocalDateStr(params.timezone);
 
-      // If linking filter, go through task_links
+      let linkedIds: string[] | null = null;
       if (params.entity_type && params.entity_id) {
         const { data: linkRows, error: linkError } = await ctx.db
           .from("task_links")
@@ -844,32 +887,21 @@ export const taskTools: ToolMap = {
         if (linkError)
           throw new Error(`Failed to query task links: ${linkError.message}`);
 
-        const taskIds = (linkRows ?? []).map((r: { task_id: string }) => r.task_id);
-        if (taskIds.length === 0) {
-          const empty: Record<string, unknown> = { tasks: [], count: 0 };
+        linkedIds = (linkRows ?? []).map((r: { task_id: string }) => r.task_id);
+        if (linkedIds.length === 0) {
+          const empty: Record<string, unknown> = { tasks: [], count: 0, total_count: 0 };
           if (await detectFirstRun(ctx.db, ctx.companyId)) {
             empty._hint = FIRST_RUN_HINT;
           }
           return empty;
         }
-
-        let q = visibleTasks(ctx)
-          .in("id", taskIds)
-          .order("due_date", { ascending: true, nullsFirst: false })
-          .limit(params.limit ?? 50);
-
-        if (params.status) q = q.eq("status", params.status);
-        else q = q.neq("status", "done");
-
-        const { data, error } = await q;
-        if (error) throw new Error(`Failed to list tasks: ${error.message}`);
-        return { tasks: data ?? [], count: data?.length ?? 0 };
       }
 
-      // Standard query
-      let query = visibleTasks(ctx)
+      let query = visibleTasks(ctx, "*", { count: "exact" })
         .order("due_date", { ascending: true, nullsFirst: false })
         .limit(params.limit ?? 50);
+
+      if (linkedIds) query = query.in("id", linkedIds);
 
       if (params.scope) query = query.eq("scope", params.scope);
 
@@ -903,7 +935,7 @@ export const taskTools: ToolMap = {
           .neq("status", "done");
       }
 
-      const { data, error } = await query;
+      const { data, error, count } = await query;
       if (error) throw new Error(`Failed to list tasks: ${error.message}`);
 
       // Build tier_3 markdown fallback
@@ -914,6 +946,7 @@ export const taskTools: ToolMap = {
         due_date: string | null;
         assigned_to: string | null;
       }[];
+      const totalCount = count ?? taskRows.length;
       const taskTable =
         `| Task | Status | Priority | Due | Assigned |\n` +
         `|------|--------|----------|-----|----------|\n` +
@@ -924,11 +957,14 @@ export const taskTools: ToolMap = {
               `| ${t.title} | ${t.status} | ${t.priority ?? "-"} | ${t.due_date ?? "-"} | ${t.assigned_to ?? "-"} |`
           )
           .join("\n") +
-        (taskRows.length > 20 ? `\n\n_Showing 20 of ${taskRows.length} tasks_` : "");
+        (totalCount > Math.min(20, taskRows.length)
+          ? `\n\n_Showing ${Math.min(20, taskRows.length)} of ${totalCount} tasks_`
+          : "");
 
       const result: Record<string, unknown> = {
         tasks: data ?? [],
         count: data?.length ?? 0,
+        total_count: totalCount,
         render: {
           tier_1: {
             format_hint: "kanban",
@@ -992,6 +1028,7 @@ export const taskTools: ToolMap = {
       // Verify task belongs to this company before linking
       const { data: task, error: taskErr } = await findVisibleTask(ctx, task_id);
       if (taskErr || !task) throw new Error("Task not found or access denied.");
+      await requireLinkTarget(ctx, entity_type, entity_id);
       const { error } = await ctx.db
         .from("task_links")
         .upsert(
@@ -1029,14 +1066,16 @@ export const taskTools: ToolMap = {
       if (taskErr || !task) throw new Error("Task not found or access denied.");
       // Defense in depth: scope the delete by company_id too so a leaked
       // link UUID from another company cannot be used to unlink it.
-      const { error } = await ctx.db
+      const { data: removed, error } = await ctx.db
         .from("task_links")
         .delete()
         .eq("task_id", task_id)
         .eq("entity_type", entity_type)
         .eq("entity_id", entity_id)
-        .eq("company_id", ctx.companyId);
+        .eq("company_id", ctx.companyId)
+        .select("id");
       if (error) throw new Error(`Failed to unlink task: ${error.message}`);
+      if (!removed?.length) throw new Error(`This task is not linked to that ${entity_type}.`);
       return { success: true, task_id, entity_type, entity_id };
     },
   },
@@ -1110,6 +1149,13 @@ export const taskTools: ToolMap = {
         .select()
         .single();
       if (error) throw new Error(`Failed to add note: ${error.message}`);
+      // A note is progress, so the task stops counting as untouched.
+      const { error: touchErr } = await ctx.db
+        .from("tasks")
+        .update({ updated_at: new Date().toISOString() })
+        .eq("id", task_id)
+        .eq("company_id", ctx.companyId);
+      if (touchErr) throw new Error(`Note added, but the task's last update time was not: ${touchErr.message}`);
       return { success: true, note: data };
     },
   },
@@ -1218,7 +1264,7 @@ export const taskTools: ToolMap = {
 
       // Each query is built fully inline to keep Supabase types tractable.
       const buildOverdue = () => {
-        const q = visibleTasks(ctx);
+        const q = visibleTasks(ctx, "*", { count: "exact" });
         const scoped = scope ? q.eq("scope", scope) : q;
         return scoped
           .lt("due_date", today)
@@ -1235,7 +1281,7 @@ export const taskTools: ToolMap = {
       };
 
       const buildUpcoming = () => {
-        const q = visibleTasks(ctx);
+        const q = visibleTasks(ctx, "*", { count: "exact" });
         const scoped = scope ? q.eq("scope", scope) : q;
         return scoped
           .gt("due_date", today)
@@ -1252,7 +1298,7 @@ export const taskTools: ToolMap = {
       };
 
       const buildAiTasks = () => {
-        const q = visibleTasks(ctx);
+        const q = visibleTasks(ctx, "*", { count: "exact" });
         const scoped = scope ? q.eq("scope", scope) : q;
         return scoped
           .like("assigned_to", "@%")
@@ -1274,6 +1320,8 @@ export const taskTools: ToolMap = {
         buildOpen(),
         buildAiTasks(),
       ]);
+
+      requireOk("the task summary", overdueRes, dueTodayRes, upcomingRes, openRes, aiTasksRes);
 
       // Build counts from open tasks
       const statusCounts: Record<string, number> = {};
@@ -1315,11 +1363,11 @@ export const taskTools: ToolMap = {
         today,
         upcoming_window_days: days,
         overdue: overdueRes.data ?? [],
-        overdue_count: overdueRes.data?.length ?? 0,
+        overdue_count: overdueRes.count ?? overdueRes.data?.length ?? 0,
         due_today: dueTodayRes.data ?? [],
         due_today_count: dueTodayRes.data?.length ?? 0,
         upcoming: upcomingRes.data ?? [],
-        upcoming_count: upcomingRes.data?.length ?? 0,
+        upcoming_count: upcomingRes.count ?? upcomingRes.data?.length ?? 0,
         open_by_status: statusCounts,
         open_by_assignee: assigneeCounts,
         open_by_priority: priorityCounts,
@@ -1327,7 +1375,7 @@ export const taskTools: ToolMap = {
         ai_tasks: {
           description: "Tasks assigned to AI agents (@claude, @gpt, etc.)",
           tasks: aiTasksRes.data ?? [],
-          count: aiTasksRes.data?.length ?? 0,
+          count: aiTasksRes.count ?? aiTasksRes.data?.length ?? 0,
         },
         render: {
           tier_1: {

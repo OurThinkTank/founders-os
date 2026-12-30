@@ -115,8 +115,8 @@ function buildGuidance(
 }
 
 // ── Caching ────────────────────────────────────────────────────────────────
-// A healthy result is cached for the process lifetime: a provisioned database
-// does not un-provision itself underneath a running server.
+// A healthy result is rechecked every ten minutes, so a server that stays open
+// notices when a migration has been run.
 //
 // An UNHEALTHY result is cached only briefly. This matters: the whole point of
 // the guidance is that the user goes and runs setup.sql. If "missing" were
@@ -125,6 +125,7 @@ function buildGuidance(
 // would be restarting their AI app. The TTL means they fix it, retry, and it
 // just works.
 const UNHEALTHY_TTL_MS = 30_000;
+const HEALTHY_TTL_MS = 10 * 60_000;
 
 let cached: SchemaState | null = null;
 let cachedAt = 0;
@@ -137,8 +138,8 @@ export function resetSchemaStateCache(): void {
 
 function cacheIsFresh(): boolean {
   if (!cached) return false;
-  if (isHealthy(cached.status)) return true;
-  return Date.now() - cachedAt < UNHEALTHY_TTL_MS;
+  const ttl = isHealthy(cached.status) ? HEALTHY_TTL_MS : UNHEALTHY_TTL_MS;
+  return Date.now() - cachedAt < ttl;
 }
 
 /**

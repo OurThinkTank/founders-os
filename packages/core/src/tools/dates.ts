@@ -111,6 +111,15 @@ export function getLocalDateStr(timezone?: string, offsetDays?: number): string 
   }
 }
 
+/**
+ * Upper bound for an "on or before" filter on a timestamp column. A date
+ * without a time means the end of that day (UTC, as stored); anything else
+ * is returned unchanged.
+ */
+export function endOfDateFilter(date: string): string {
+  return DATE_ONLY_RE.test(date) ? `${date}T23:59:59.999Z` : date;
+}
+
 // ── Date formatting ─────────────────────────────────────────
 
 const DATE_ONLY_RE = /^\d{4}-\d{2}-\d{2}$/;

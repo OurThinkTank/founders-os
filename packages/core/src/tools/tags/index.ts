@@ -467,8 +467,8 @@ export const tagTools: ToolMap = {
     annotations: EDIT,
     description:
       "Rename a registered tag. Updates the display name and slug. " +
-      "If the tag is in use and propagate is not explicitly set, a `conflict` response " +
-      "is returned asking whether to propagate the rename. Set propagate=true or propagate=false " +
+      "If the tag is in use and cascade is not explicitly set, a `conflict` response " +
+      "is returned asking whether to rename it everywhere. Set cascade=true or cascade=false " +
       "to skip the conflict.",
     parameters: z.object({
       tag_id: z.string().uuid().describe("Tag registry UUID."),
@@ -735,11 +735,11 @@ export const tagTools: ToolMap = {
     title: "Remove Tag",
     annotations: DESTRUCTIVE,
     description:
-      "Remove a tag by archiving (hides from active views, recoverable) or permanently deleting. " +
+      "Remove a tag by archiving (hides from active views, recoverable) or deleting (recoverable for 30 days). " +
       "On first call, returns a `conflict` with ARCHIVE / DELETE / CANCEL options. " +
-      "Pass mode after the user decides. If the tag is owned by a project, the tool suggests " +
-      "removing the project instead. On delete, pass clean_items=true to also strip the tag " +
-      "from all tasks and customers that use it.",
+      "Pass `resolution` after the user decides. If the tag is owned by a project, the tool suggests " +
+      "removing the project instead. On delete, pass cascade=true to also strip the tag " +
+      "from all tasks, customers, and financial records that use it.",
     parameters: z.object({
       tag_id: z.string().uuid().describe("Tag registry UUID to remove."),
       ...removeResolutionParams,

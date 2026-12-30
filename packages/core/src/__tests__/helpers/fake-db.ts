@@ -30,6 +30,7 @@ function termMatches(row: Row, term: string): boolean {
   const value = rest.join(".");
   if (op === "eq") return String(row[column]) === value;
   if (op === "neq") return String(row[column]) !== value;
+  if (op === "ilike") return String(row[column] ?? "").toLowerCase().includes(value.replace(/%/g, "").toLowerCase());
   if (op === "is" && value === "null") return row[column] == null;
   throw new Error(`fake db: unsupported filter ${term}`);
 }
@@ -85,6 +86,10 @@ class FakeQuery {
   like(c: string, pattern: string) {
     const prefix = pattern.replace(/%$/, "");
     return this.where(c, (x) => typeof x === "string" && x.startsWith(prefix));
+  }
+  /** Matches when every word of an "a & b" query is in the column. */
+  textSearch(c: string, query: string) {
+    return this.where(c, (x) => query.split(" & ").every((w) => String(x ?? "").toLowerCase().includes(w.toLowerCase())));
   }
   contains(c: string, vs: any[]) { return this.where(c, (x) => vs.every((v) => (x ?? []).includes(v))); }
   overlaps(c: string, vs: any[]) { return this.where(c, (x) => vs.some((v) => (x ?? []).includes(v))); }
@@ -146,7 +151,7 @@ class FakeQuery {
 }
 
 /** The balance functions from supabase/setup.sql. */
-function runRpc(tables: Record<string, Row[]>, name: string, p: Row) {
+function runRpc(tables: Record<string, Row[]>, name: string, p: Row): { data: any; error: any } {
   const adjust = (accountId: string, by: number) => {
     const account = tables.financial_accounts.find((a) => a.id === accountId);
     if (account) account.balance += by;
@@ -162,6 +167,8 @@ function runRpc(tables: Record<string, Row[]>, name: string, p: Row) {
       category_id: p.p_category_id,
       account_id: p.p_account_id,
       transfer_to_account_id: p.p_transfer_to_account_id,
+      exclude_from_reports: p.p_exclude_from_reports ?? false,
+      customer_id: p.p_customer_id ?? null,
       archived: false,
       deleted_at: null,
     };
@@ -176,9 +183,33 @@ function runRpc(tables: Record<string, Row[]>, name: string, p: Row) {
     tx.deleted_at = new Date().toISOString();
     return { data: { ...tx }, error: null };
   }
-  if (name === "restore_financial_transaction_balance") {
-    adjust(p.p_account_id, p.p_amount);
-    return { data: null, error: null };
+  if (name === "create_financial_transfer") {
+    const leg = (description: string, amount: number, from: string, to: string) =>
+      runRpc(tables, "create_financial_transaction", {
+        ...p,
+        p_description: description,
+        p_amount: amount,
+        p_account_id: from,
+        p_transfer_to_account_id: to,
+      })!.data;
+    return {
+      data: {
+        outflow: leg(p.p_out_description, -p.p_amount, p.p_from_account_id, p.p_to_account_id),
+        inflow: leg(p.p_in_description, p.p_amount, p.p_to_account_id, p.p_from_account_id),
+      },
+      error: null,
+    };
+  }
+  if (name === "restore_financial_transactions") {
+    const found = p.p_transaction_ids.map((id: string) =>
+      transactions.find((t) => t.id === id && t.company_id === p.p_company_id && t.deleted_at)
+    );
+    if (found.includes(undefined)) return { data: null, error: { message: "Transaction is not in the trash" } };
+    for (const tx of found) {
+      Object.assign(tx, { deleted_at: null, archived: false });
+      adjust(tx.account_id, tx.amount);
+    }
+    return { data: found.map((t: Row) => ({ ...t })), error: null };
   }
   throw new Error(`fake db: unsupported rpc ${name}`);
 }

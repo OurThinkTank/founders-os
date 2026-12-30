@@ -16,20 +16,20 @@ New to AI tools, or handing this to someone who is? Start with [Read This First]
 
 | Module | Tools | Description |
 |---|---|---|
-| **CRM** | 13 | Customers, contacts, interactions, pipeline dashboard |
+| **CRM** | 14 | Customers, contacts, interactions, pipeline dashboard |
 | **Tasks** | 12 | Tasks with entity linking, AI assignment, dependencies, progress notes |
 | **Projects** | 5 | First-class project records anchored on a project tag, with task rollups |
 | **Playbooks** | 11 | Reusable orchestration templates that fan out to tasks and external MCP actions |
-| **Tags** | 4 | Shared tag registry with soft validation and auto-registration |
-| **Financial** | 14 | Double-entry ledger, P&L, multi-company, per-user access control |
+| **Tags** | 5 | Shared tag registry with soft validation and auto-registration |
+| **Financial** | 15 | Income, expenses, transfers, P&L, multi-company, per-user access control |
 | **Feeds** | 13 | RSS/Atom/JSON reader, briefings, bookmarks, pins |
 | **Memory** | 5 | Semantic memory with personal + org scopes, pgvector, dedup, metadata filters |
-| **Surfaces** | 6 | Cross-domain reads: session start, entity cards, weekly retro, stuck list, session checkpoints, project history |
+| **Surfaces** | 7 | Cross-domain reads: session start, entity cards, weekly retro, stuck list, session checkpoints, project history |
 | **Members** | 4 | Org membership directory, owner designation |
-| **Audit + Restore** | 2 | Full audit log; soft-delete recovery |
+| **Audit + Restore** | 6 | Audit log of sensitive actions; trash with restore and purge |
 | **Diagnostic** | 5 | Ping, version, usage guide, capability explorer, demos |
 
-94 tools total across 12 modules.
+102 tools total across 12 modules.
 
 ## Quick Start
 
@@ -91,7 +91,7 @@ What's happened on founders-os lately?            -> get_project_history
 
 ---
 
-## CRM (13 tools)
+## CRM (14 tools)
 
 Pipeline management for customer organizations and the contacts inside them. Customers are organizations; contacts are people - always separate records, so you can move a contact between customers without losing history.
 
@@ -99,7 +99,7 @@ Pipeline management for customer organizations and the contacts inside them. Cus
 
 **Contacts:** `add_contact`, `update_contact`, `remove_contact`, `search_contacts`
 
-**Interactions:** `log_interaction`, `list_interactions`
+**Interactions:** `log_interaction`, `list_interactions`, `remove_interaction`
 
 **Dashboard:** `get_dashboard`
 
@@ -119,7 +119,7 @@ Unified task management with org and personal scopes, entity linking, AI assignm
 
 **Dependencies:** Set `blocked_by_task_id` on a task. Completing the blocker surfaces `unblocked_tasks` in the response.
 
-**Task-to-memory bridge:** When completing a task, set `store_as_memory=true` to persist the completion note as an org-scoped memory entry.
+**Task-to-memory bridge:** When completing a task, set `store_as_memory=true` to persist the completion note as a memory entry (org-scoped for an org task, personal for a personal task).
 
 **Entity linking:** Tasks can link to customers, contacts, interactions, transactions, projects, playbooks, memories, or any other entity type via the `task_links` junction table. Link at creation time or later with `link_task`.
 
@@ -137,23 +137,23 @@ Projects are first-class records anchored on a project tag (e.g. `#acme-rebuild`
 
 ## Playbooks (11 tools)
 
-Named, reusable orchestration templates. A playbook is defined once and run against a customer (or other subject) to spin up a complete project: it creates native Founders OS tasks AND, when connected MCP tools are present, fires external actions like creating a GitHub repo, posting to Slack, or scheduling a calendar event. If a connector is not available, the step gracefully falls back to a tagged `[manual]` task so the playbook still works.
+Named, reusable orchestration templates. A playbook is defined once and run against a customer (or other subject) to spin up a complete project: it creates native Founders OS tasks AND, when connected MCP tools are present, fires external actions like creating a GitHub repo, posting to Slack, or scheduling a calendar event. If a connector is not available, the AI creates a normal task from the step's `fallback_task` text instead.
 
 `create_playbook`, `get_playbook`, `update_playbook`, `remove_playbook`, `list_playbooks`, `add_playbook_step`, `update_playbook_step`, `remove_playbook_step`, `run_playbook`, `get_playbook_run`, `list_playbook_runs`
 
 **Step types:** `native_task` (Founders OS task) or `external_action` (MCP tool call). External steps carry a `connector`, an `action`, and a `params` object with placeholders.
 
-**Placeholders:** `{{customer.name}}`, `{{customer.slug}}`, `{{playbook.start_date}}`, `{{playbook.start_date+Nd}}`, `{{contact.primary.name}}`, `{{memory:key}}` resolved at runtime.
+**Placeholders:** `{{customer.name}}`, `{{customer.slug}}`, `{{playbook.start_date}}`, `{{playbook.start_date+Nd}}`, `{{playbook.start_year}}`, `{{contact.primary.name}}` resolved at runtime.
 
 **Run log:** `get_playbook_run` returns the full execution log; `list_playbook_runs` shows history per playbook.
 
 ---
 
-## Tags (4 tools)
+## Tags (5 tools)
 
 Shared tag registry with soft validation. Tags are advisory: unrecognized tags warn but never block operations, and new tags auto-register on first use.
 
-`list_tags`, `create_tag`, `rename_tag`, `remove_tag`
+`list_tags`, `preview_tags`, `create_tag`, `rename_tag`, `remove_tag`
 
 **Conventions:** `#project-name` for projects, `@person` for people, `!state` for meta-states (e.g. `!needs-review`). Simple category words like `bug` or `release` are fine unprefixed.
 
@@ -161,11 +161,11 @@ Shared tag registry with soft validation. Tags are advisory: unrecognized tags w
 
 ---
 
-## Financial (14 tools)
+## Financial (15 tools)
 
-Simple double-entry ledger scoped by `FOUNDERS_OS_COMPANY_ID`, with per-user access control so company books can be opened to specific teammates only.
+Simple record of income, expenses, and transfers, scoped by `FOUNDERS_OS_COMPANY_ID`, with per-user access control so company books can be opened to specific teammates only.
 
-`add_transaction`, `list_transactions`, `remove_transaction`, `add_category`, `list_categories`, `remove_category`, `add_account`, `list_accounts`, `remove_account`, `transfer_between_accounts`, `get_pl_report`, `get_financial_summary`, `get_financial_access`, `set_financial_access`
+`add_transaction`, `list_transactions`, `remove_transaction`, `set_transaction_customer`, `add_category`, `list_categories`, `remove_category`, `add_account`, `list_accounts`, `remove_account`, `transfer_between_accounts`, `get_pl_report`, `get_financial_summary`, `get_financial_access`, `set_financial_access`
 
 **Multi-company:** Set a different `FOUNDERS_OS_COMPANY_ID` per instance to keep books separate.
 
@@ -175,7 +175,7 @@ Simple double-entry ledger scoped by `FOUNDERS_OS_COMPANY_ID`, with per-user acc
 
 ## Feeds (13 tools)
 
-Built-in feed reader (RSS, Atom, JSON Feed) with a Postgres-backed store. Subscribe, brief, search, bookmark, pin.
+Built-in feed reader (RSS, Atom, JSON Feed) with a Postgres-backed store. Subscribe, brief, read, bookmark, pin.
 
 **Subscriptions:** `subscribe_feed`, `unsubscribe_feed`, `list_feeds`, `refresh_feeds`, `import_starter_feeds`, `pin_feed`, `unpin_feed`
 
@@ -197,9 +197,9 @@ Semantic memory backed by pgvector with personal and org scopes, near-duplicate 
 - `org` - visible to all team members pointing at the same Supabase project
 - `personal` - visible only to the user whose `FOUNDERS_OS_USER_ID` matches
 
-**Filters on `memory_recall`:** `min_score`, `source_tool`, `created_after`, `created_before`, `offset`, `limit`, `project`, `scope`.
+**Filters on `memory_recall`:** `min_score`, `source_tool`, `from_date`, `to_date`, `offset`, `limit`, `project`, `scope`.
 
-**Dedup:** `memory_store` and `memory_summarize_and_store` check for existing memories with cosine similarity >= 0.92 and surface a conflict with options to force-store or skip.
+**Dedup:** `memory_store` and `memory_summarize_and_store` check for existing memories with cosine similarity >= 0.75 and surface a conflict with options to update the existing memory (if you created it), store both, or skip.
 
 **Embedding providers** (set via `EMBEDDING_PROVIDER`):
 
@@ -213,18 +213,19 @@ Semantic memory backed by pgvector with personal and org scopes, near-duplicate 
 
 ---
 
-## Surfaces (6 tools)
+## Surfaces (7 tools)
 
 Cross-domain read views that compose data from tasks, CRM, finance, and feeds into ready-to-render dashboards for AI agents.
 
 | Tool | What it returns |
 |------|-----------------|
-| `get_session_start` | Orientation dashboard: task signals, AI queue, finance pulse, CRM activity, feed unread counts, suggested actions, first-run flag, and the four-tier rendering contract. Call at the start of every session. |
-| `get_entity_card` | Complete picture of any entity (customer, contact, transaction, project) with open tasks, recent interactions, and linked records in one call. |
+| `get_session_start` | Today's date, the list of tools to call for a full briefing, and the four-tier rendering contract. It does not fetch the data itself. Call at the start of every session. |
+| `get_entity_card` | Complete picture of a customer, contact, or transaction with open tasks, recent interactions, and linked records in one call. |
 | `get_weekly_retro` | Completed-task retrospective grouped by tag with completion notes. Can format as a LinkedIn-ready draft. |
 | `get_stuck_list` | Surfaces stuck, stale, and overdue tasks that need triage, with days-stale counts and suggested actions. |
 | `checkpoint` | End-of-session bookend to `get_session_start`. Returns the ordered wrap-up procedure (summarize, capture repo changes as commit links, store the record, propose follow-up tasks, write the handoff doc), the exact memory call to make, and the previous checkpoint so open items carry forward. Rides memory - no new entity, no migration. |
 | `get_project_history` | Chronological, newest-first timeline of a project's checkpoints; the "what happened, in order" companion to semantic memory recall. Pass `kind: 'all'` for every memory, not just checkpoints. |
+| `get_last_checkpoint` | Your most recent checkpoint, in one project or across all of them, to show or to resume from. Asks which one when it is unclear. |
 
 ---
 
@@ -238,11 +239,15 @@ The owner of `FOUNDERS_OS_COMPANY_ID` is the default holder of financial access;
 
 ---
 
-## Audit and Restore (2 tools)
+## Audit and Restore (6 tools)
 
-`get_audit_log` returns the structured audit trail across all domains (creates, updates, deletes, restores, financial access changes, playbook runs).
+`get_audit_log` returns the audit trail of sensitive actions: removals, restores, purges, money entries, shared memory changes, member and access changes, and playbook runs. Everyday creates and updates to customers, tasks, and projects are not logged.
 
-`restore_item` reverses a soft delete on any soft-deleted record type, returning the record to its previous state. Restoring a customer also restores the contacts and interactions deleted with it. Use the audit log to find the original delete event and the entity ID to restore.
+`list_deleted` shows the trash. Deleted records stay there for 30 days.
+
+`restore_item` brings back a deleted or archived record, and `restore_items` many deleted ones. Restoring a customer also restores the contacts and interactions deleted with it.
+
+`purge_item` and `purge_items` delete records in the trash permanently, before the 30 days are up.
 
 ---
 
@@ -272,7 +277,7 @@ The canonical source lives in `packages/mcp-server/src/contract.ts`, so every MC
 
 ## First-run onboarding
 
-When the database is empty, tools attach onboarding hints to their responses. `get_session_start` detects a fresh install and suggests a guided walkthrough: add a first customer, create a first task, and optionally set up finance accounts. This keeps the experience conversational rather than dumping all 92 tools at once.
+When the database is empty, `get_task_summary` returns a first-run flag, and the list and search tools attach an onboarding hint. The AI then suggests a guided walkthrough: add a first customer, create a first task, and optionally set up finance accounts. This keeps the experience conversational rather than dumping all 102 tools at once.
 
 For a guided tour of a specific feature, ask the AI to "run the welcome demo" or "show me the conflict-resolution walkthrough" - `list_demos` returns the bundled interactive scripts.
 
@@ -359,7 +364,7 @@ founders-os/
 │   └── setup-page/                  # Config wizard hosted at foundersmcp.com/setup
 ├── supabase/
 │   ├── setup.sql                    # Complete schema for fresh installs (run once)
-│   └── migrations/                  # Future schema changes (currently empty)
+│   └── migrations/                  # Upgrades for existing databases
 ├── docs/                            # Specs and design docs
 └── README.md
 ```

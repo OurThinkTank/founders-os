@@ -57,7 +57,7 @@ export const financialManagementTools: ToolMap = {
     annotations: DESTRUCTIVE,
     description:
       "Grant or restrict a team member's access to financial tools. " +
-      "Requires owner role. " +
+      "Requires owner role. Adds the person as a member if they are not one yet, so check the user_id. " +
       "Access levels: 'none' = no financial tools; 'read' = view only (balances, transactions, reports); " +
       "'write' = full access including add, edit, and delete. " +
       "Owners cannot set their own access to 'none' or 'read' if they are the last owner — " +
@@ -223,14 +223,15 @@ export const financialManagementTools: ToolMap = {
           "Defaults to 'all' for owners, 'mine' for non-owners."
         ),
       domain: z
-        .enum(["financial", "crm", "memory", "playbooks", "access", "members"])
+        .enum(["financial", "crm", "tasks", "projects", "memory", "playbooks", "access", "members"])
         .optional()
         .describe(
           "Filter by domain group. " +
           "'financial' = transactions, accounts, categories. " +
-          "'crm' = customer and tag deletes. " +
-          "'memory' = org-scoped memory store/forget. " +
-          "'playbooks' = playbook runs. " +
+          "'crm' = customer, contact, interaction, and tag removals. " +
+          "'tasks' and 'projects' = task and project removals. " +
+          "'memory' = org-scoped memory store/update/forget. " +
+          "'playbooks' = playbook runs and removals. " +
           "'access' = financial access changes. " +
           "'members' = member add/remove/promote."
         ),

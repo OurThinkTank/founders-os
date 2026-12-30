@@ -10,6 +10,7 @@
 // instead of the hyphen/digit heuristic.
 // ============================================================
 
+import { requireOk } from "../results.js";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 import { registerToolMap, type ToolMap } from "../register.js";
@@ -38,7 +39,7 @@ export const projectTools: ToolMap = {
     annotations: ADDITIVE,
     description:
       "Register a new project. Auto-creates a #-prefixed tag in the tag registry. " +
-      "Returns a conflict if a project with the same slug already exists. " +
+      "Fails if a project with the same slug already exists. " +
       "If the user mentions starting or working on a project that doesn't exist " +
       "in the registry, suggest creating it. Example triggers: 'I'm starting a new " +
       "project called X', 'working on project X', 'let's kick off X.' Always confirm " +
@@ -253,6 +254,7 @@ export const projectTools: ToolMap = {
               .eq("status", "done")
               .contains("tags", [tagName]),
           ]);
+          requireOk("project task counts", todoRes, ipRes, blockedRes, doneRes);
 
           return {
             ...p,
@@ -268,15 +270,24 @@ export const projectTools: ToolMap = {
       );
 
       // Check for orphaned # tags (tags with # prefix but no project)
-      const { data: allTags } = await ctx.db
-        .from("tag_registry")
-        .select("name, slug")
-        .eq("company_id", companyId)
-        .is("deleted_at", null);
+      // Compared with every project, not only the ones listed above.
+      const [tagsRes, slugsRes] = await Promise.all([
+        ctx.db
+          .from("tag_registry")
+          .select("name, slug")
+          .eq("company_id", companyId)
+          .is("deleted_at", null),
+        ctx.db
+          .from("projects")
+          .select("slug")
+          .eq("company_id", companyId)
+          .is("deleted_at", null),
+      ]);
+      requireOk("project tags", tagsRes, slugsRes);
 
-      const projectSlugs = new Set((projects ?? []).map((p: Record<string, unknown>) => p.slug as string));
+      const projectSlugs = new Set((slugsRes.data ?? []).map((p: { slug: string }) => p.slug));
 
-      const orphanedTags = (allTags ?? [])
+      const orphanedTags = (tagsRes.data ?? [])
         .filter((t: { name: string; slug: string }) =>
           t.name.startsWith("#") && !projectSlugs.has(t.slug)
         )
@@ -366,8 +377,14 @@ export const projectTools: ToolMap = {
           .eq("status", "done").contains("tags", [tagName]),
       ]);
 
+      requireOk(
+        "project tasks",
+        todoTasks, ipTasks, blockedTasks, doneTasks,
+        todoCount, ipCount, blockedCount, doneCount
+      );
+
       // Fetch customers by tag
-      const { data: customers } = await ctx.db
+      const { data: customers, error: custErr } = await ctx.db
         .from("customers")
         .select("id, organization_name, customer_type, customer_phase")
         .eq("company_id", companyId)
@@ -375,13 +392,14 @@ export const projectTools: ToolMap = {
         .is("deleted_at", null);
 
       // Fetch tag info from registry
-      const { data: tagInfo } = await ctx.db
+      const { data: tagInfo, error: tagInfoErr } = await ctx.db
         .from("tag_registry")
         .select("id, name, slug, color, description")
         .eq("company_id", companyId)
         .eq("slug", project.slug)
         .is("deleted_at", null)
         .maybeSingle();
+      requireOk("project details", { error: custErr }, { error: tagInfoErr });
 
       return {
         project,
@@ -481,9 +499,10 @@ export const projectTools: ToolMap = {
         !proceedArchive &&
         current.tag_name
       ) {
-        const { count } = await visibleTasks(ctx, "id", { count: "exact", head: true })
+        const { count, error: countErr } = await visibleTasks(ctx, "id", { count: "exact", head: true })
           .in("status", ["todo", "in_progress", "blocked"])
           .contains("tags", [current.tag_name]);
+        requireOk("open tasks", { error: countErr });
 
         if ((count ?? 0) > 0) {
           return conflict(
@@ -493,7 +512,7 @@ export const projectTools: ToolMap = {
               {
                 key: "proceed",
                 label: `${status === "archived" ? "Archive" : "Complete"} anyway`,
-                value: { project_id, status, resolution: "confirm" },
+                value: { project_id, name, description, status, cascade: doCascade, resolution: "confirm" },
               },
               { key: "cancel", label: "Cancel", value: { resolution: "cancel" } },
             ],
@@ -506,11 +525,12 @@ export const projectTools: ToolMap = {
       let renameResult: Record<string, unknown> | null = null;
       if (name && name.trim() !== current.name) {
         const newSlug = toSlug(name);
+        if (!newSlug) throw new Error("Project name produces an empty slug. Use a name with letters or digits.");
         const newTagName = `#${newSlug}`;
         const oldTagName = current.tag_name as string;
 
         // Check if new slug conflicts with another project
-        const { data: slugConflict } = await ctx.db
+        const { data: slugConflict, error: slugErr } = await ctx.db
           .from("projects")
           .select("id, name")
           .eq("company_id", companyId)
@@ -518,6 +538,7 @@ export const projectTools: ToolMap = {
           .neq("id", project_id)
           .is("deleted_at", null)
           .maybeSingle();
+        requireOk("existing projects", { error: slugErr });
 
         if (slugConflict) {
           throw new Error(
@@ -527,13 +548,15 @@ export const projectTools: ToolMap = {
 
         // Find the tag in the registry and rename it
         if (oldTagName) {
-          const { data: oldTag } = await ctx.db
+          const { data: oldTag, error: oldTagErr } = await ctx.db
             .from("tag_registry")
             .select("id")
             .eq("company_id", companyId)
             .eq("slug", current.slug)
             .is("deleted_at", null)
             .maybeSingle();
+
+          requireOk("the project's tag", { error: oldTagErr });
 
           if (oldTag) {
             // Check usage and ask about propagation if not already decided
@@ -554,6 +577,7 @@ export const projectTools: ToolMap = {
                   .is("deleted_at", null),
               ]);
 
+              requireOk("tag usage", taskRes, custRes);
               const taskCount = taskRes.count ?? 0;
               const custCount = custRes.count ?? 0;
 
@@ -566,12 +590,12 @@ export const projectTools: ToolMap = {
                     {
                       key: "propagate",
                       label: "Yes, update everywhere",
-                      value: { project_id, name, description, status, cascade: true },
+                      value: { project_id, name, description, status, cascade: true, ...(proceedArchive ? { resolution: "confirm" } : {}) },
                     },
                     {
                       key: "registry_only",
                       label: "No, just rename the project and tag registry",
-                      value: { project_id, name, description, status, cascade: false },
+                      value: { project_id, name, description, status, cascade: false, ...(proceedArchive ? { resolution: "confirm" } : {}) },
                     },
                   ],
                   { tag_name: oldTagName, task_count: taskCount, customer_count: custCount }
@@ -587,8 +611,13 @@ export const projectTools: ToolMap = {
               .eq("company_id", companyId);
 
             if (tagUpdateErr) {
-              renameResult = { tag_rename_error: tagUpdateErr.message };
-            } else if (doCascade) {
+              throw new Error(
+                tagUpdateErr.code === "23505"
+                  ? `The project was not renamed: tag "${newTagName}" already exists. Choose a different name, or remove that tag first.`
+                  : `The project was not renamed: its tag could not be updated: ${tagUpdateErr.message}`
+              );
+            }
+            if (doCascade) {
               // Propagate to tasks and customers
               const [taskRpc, custRpc] = await Promise.all([
                 ctx.db.rpc("rename_tag_in_tasks", {
@@ -699,9 +728,9 @@ export const projectTools: ToolMap = {
     title: "Remove Project",
     annotations: DESTRUCTIVE,
     description:
-      "Remove a project by archiving (sets status to 'archived', recoverable) or permanently deleting. " +
+      "Remove a project by archiving (sets status to 'archived', recoverable) or deleting (recoverable for 30 days). " +
       "On first call, returns a conflict with ARCHIVE / DELETE / CANCEL options. " +
-      "Pass mode after the user decides. The project's tag is kept in the registry on archive. " +
+      "Pass `resolution` after the user decides. The project's tag is kept in the registry on archive. " +
       "On delete, the project record and its registry tag are removed but tasks/customers keep " +
       "the tag string in their arrays (orphaned). Run history referencing this project is preserved.",
     parameters: z.object({
@@ -797,11 +826,13 @@ export const projectTools: ToolMap = {
 
           // Also soft-delete the associated tag from the registry
           if (tagName) {
-            await ctx.db
+            const { error: tagErr } = await ctx.db
               .from("tag_registry")
               .update({ deleted_at: now })
               .eq("company_id", companyId)
-              .eq("slug", project.slug);
+              .eq("slug", project.slug)
+              .is("deleted_at", null);
+            if (tagErr) throw new Error(`Project deleted, but its tag was not: ${tagErr.message}`);
           }
           return data;
         },
