@@ -291,8 +291,8 @@ SUPABASE_URL=https://your-project.supabase.co
 SUPABASE_SECRET_KEY=sb_secret_...
 
 # Identity - set distinct values per teammate so personal memory scopes work
-FOUNDERS_OS_USER_ID=your-name            # defaults to "default"
-FOUNDERS_OS_COMPANY_ID=your-company      # defaults to "default"
+FOUNDERS_OS_USER_ID=your-name            # defaults to "foundersuser1"
+FOUNDERS_OS_COMPANY_ID=your-company      # defaults to "myawesomecompany"
 FOUNDERS_OS_TIMEZONE=America/Los_Angeles # used by date-aware tools and YTD math
 
 # Embedding provider for memory tools

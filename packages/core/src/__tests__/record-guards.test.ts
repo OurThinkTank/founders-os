@@ -118,7 +118,7 @@ describe("editing records in the trash", () => {
     await contactTools.update_contact.handler(ctx, { contact_id: "live", first_name: "New" });
     await expect(
       contactTools.update_contact.handler(ctx, { contact_id: "trashed", first_name: "New", is_primary: true })
-    ).rejects.toThrow(/Failed to update contact/);
+    ).rejects.toThrow(/Contact not found/);
     expect(tables.contacts.map((c) => c.first_name)).toEqual(["New", "Trashed"]);
     expect(tables.contacts[0].is_primary).toBe(true);
   });

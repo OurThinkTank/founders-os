@@ -70,7 +70,6 @@ function isHealthy(status: SchemaStatus): boolean {
 }
 
 const SETUP_URL = "https://foundersmcp.com/setup";
-const DOCS_URL = "https://github.com/OurThinkTank/founders-os#setup";
 
 function buildGuidance(
   status: SchemaStatus,

@@ -6,7 +6,6 @@
 // Per-user, scoped to (company_id, user_id).
 // ============================================================
 
-import { z } from "zod";
 import type { ToolMap } from "../register.js";
 import type { ToolContext } from "../../types/context.js";
 import { getCachedItemByIndex } from "./cache.js";

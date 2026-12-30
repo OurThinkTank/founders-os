@@ -14,16 +14,10 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 import { registerToolMap, type ToolMap } from "../register.js";
 import { conflict } from "../conflict.js";
-import { writeAuditLog } from "../audit.js";
 import { handleRemove, removeResolutionParams, type RemoveMode, type RemoveResolution } from "../remove.js";
 import type { Render } from "../../types/render.js";
 import type { ToolContext } from "../../types/context.js";
 import { ADDITIVE, DESTRUCTIVE, EDIT, READ_ONLY } from "../annotations.js";
-
-// Note: writeAuditLog still reads env vars; deferred to the audit-pass
-// workstream. The tool-context lint only forbids createServiceClient /
-// getCompanyId / getUserId directly inside handler bodies and helper
-// files; indirect helpers like writeAuditLog are fine.
 
 /** Convert a tag name to its canonical slug form. */
 export function toSlug(name: string): string {
@@ -53,6 +47,15 @@ export interface TagWarning {
 export interface ValidateTagsResult {
   warnings: TagWarning[];
   auto_registered: string[];
+}
+
+/** Adds the advice from validateTags to a tool's result, when there is any. */
+export function withTagAdvice(result: Record<string, unknown>, tags: ValidateTagsResult): Record<string, unknown> {
+  return {
+    ...result,
+    ...(tags.warnings.length > 0 && { tag_warnings: tags.warnings }),
+    ...(tags.auto_registered.length > 0 && { tags_auto_registered: tags.auto_registered }),
+  };
 }
 
 // Small lexicon of words that typically indicate state (! prefix)

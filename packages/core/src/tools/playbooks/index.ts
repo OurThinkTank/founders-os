@@ -30,6 +30,7 @@
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { z } from "zod";
+import { requireOk } from "../results.js";
 import { registerToolMap, type ToolMap } from "../register.js";
 import { writeAuditLog } from "../audit.js";
 import { handleRemove, removeResolutionParams, type RemoveMode, type RemoveResolution } from "../remove.js";
@@ -58,7 +59,9 @@ function addDays(dateStr: string, days: number): string {
   return d.toISOString().slice(0, 10);
 }
 
-function toSlug(name: string): string {
+// Not the tag version of toSlug, which drops punctuation: "O'Brien" is
+// "o-brien" here and "obrien" as a tag.
+function customerSlug(name: string): string {
   return name
     .toLowerCase()
     .replace(/[^a-z0-9]+/g, "-")
@@ -69,11 +72,13 @@ function resolvePlaceholders(
   template: string,
   ctx: PlaceholderContext
 ): string {
+  // Values go in through functions, because "$" is special in a plain
+  // replacement string.
   return template
-    .replace(/\{\{customer\.name\}\}/g, ctx.customerName)
-    .replace(/\{\{customer\.slug\}\}/g, ctx.customerSlug)
-    .replace(/\{\{contact\.primary\.name\}\}/g, ctx.primaryContactName)
-    .replace(/\{\{contact\.primary\.email\}\}/g, ctx.primaryContactEmail)
+    .replace(/\{\{customer\.name\}\}/g, () => ctx.customerName)
+    .replace(/\{\{customer\.slug\}\}/g, () => ctx.customerSlug)
+    .replace(/\{\{contact\.primary\.name\}\}/g, () => ctx.primaryContactName)
+    .replace(/\{\{contact\.primary\.email\}\}/g, () => ctx.primaryContactEmail)
     .replace(/\{\{playbook\.start_date\}\}/g, ctx.startDate)
     .replace(/\{\{playbook\.start_year\}\}/g, ctx.startDate.slice(0, 4))
     .replace(/\{\{playbook\.start_date\+(\d+)d\}\}/g, (_, n: string) =>
@@ -371,13 +376,9 @@ export const playbookTools: ToolMap = {
           return data;
         },
         deleteFn: async () => {
-          // Soft-delete the playbook and its steps
+          // The playbook and its live steps share one deletion time, so a
+          // restore brings back only the steps that were deleted with it.
           const now = new Date().toISOString();
-          await supabase
-            .from("playbook_steps")
-            .update({ deleted_at: now })
-            .eq("playbook_id", pb.id);
-
           const { data, error } = await supabase
             .from("playbooks")
             .update({ deleted_at: now })
@@ -386,6 +387,13 @@ export const playbookTools: ToolMap = {
             .select()
             .single();
           if (error) throw new Error(`Failed to delete playbook: ${error.message}`);
+
+          const { error: stepsErr } = await supabase
+            .from("playbook_steps")
+            .update({ deleted_at: now })
+            .eq("playbook_id", pb.id)
+            .is("deleted_at", null);
+          if (stepsErr) throw new Error(`Playbook deleted but its steps were not: ${stepsErr.message}`);
           return data;
         },
       });
@@ -564,11 +572,13 @@ export const playbookTools: ToolMap = {
 
       // Fetch step counts for all playbooks in one query
       const ids = (playbooks as PlaybookRow[]).map((p) => p.id);
-      const { data: stepRows } = await supabase
+      const { data: stepRows, error: stepsErr } = await supabase
         .from("playbook_steps")
         .select("playbook_id")
         .in("playbook_id", ids)
+        .or("archived.is.null,archived.eq.false")
         .is("deleted_at", null);
+      requireOk("playbook steps", { error: stepsErr });
 
       const countMap: Record<string, number> = {};
       for (const row of stepRows ?? []) {
@@ -786,7 +796,7 @@ export const playbookTools: ToolMap = {
 
       const placeholders: PlaceholderContext = {
         customerName: customer?.organization_name ?? "",
-        customerSlug: customer ? toSlug(customer.organization_name) : "",
+        customerSlug: customer ? customerSlug(customer.organization_name) : "",
         primaryContactName: primaryContact
           ? `${primaryContact.first_name} ${primaryContact.last_name}`.trim()
           : "",

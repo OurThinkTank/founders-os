@@ -24,6 +24,12 @@ function splitTop(expr: string): string[] {
   return parts;
 }
 
+/** Reads a column, or a JSON field written as "metadata->>kind". */
+function valueOf(row: Row, column: string): any {
+  const [name, field] = column.split("->>");
+  return field ? row[name]?.[field] : row[name];
+}
+
 /** Evaluates one term of an .or() filter, e.g. "scope.eq.org" or "and(...)". */
 function termMatches(row: Row, term: string): boolean {
   if (term.startsWith("and(")) return splitTop(term.slice(4, -1)).every((t) => termMatches(row, t));
@@ -45,6 +51,7 @@ class FakeQuery {
   private op: "select" | "insert" | "update" | "delete" | "upsert" | null = null;
   private payload: any = null;
   private head = false;
+  private sorts: { column: string; ascending: boolean; nullsFirst: boolean }[] = [];
   private skip = 0;
   private max = Infinity;
   private mode: "many" | "single" | "maybe" = "many";
@@ -58,7 +65,7 @@ class FakeQuery {
       const field = column.slice("tasks.".length);
       this.embedFilters.push((r) => test(r[field]));
     } else if (!column.includes(".")) {
-      this.filters.push((r) => test(r[column]));
+      this.filters.push((r) => test(valueOf(r, column)));
     }
     return this;
   }
@@ -90,6 +97,11 @@ class FakeQuery {
     const prefix = pattern.replace(/%$/, "");
     return this.where(c, (x) => typeof x === "string" && x.startsWith(prefix));
   }
+  /** Handles only patterns of the form "%text%". */
+  ilike(c: string, pattern: string) {
+    const text = pattern.replace(/^%|%$/g, "").toLowerCase();
+    return this.where(c, (x) => String(x ?? "").toLowerCase().includes(text));
+  }
   /** Matches when every word of an "a & b" query is in the column. */
   textSearch(c: string, query: string) {
     return this.where(c, (x) => query.split(" & ").every((w) => String(x ?? "").toLowerCase().includes(w.toLowerCase())));
@@ -102,7 +114,14 @@ class FakeQuery {
     else if (options.referencedTable === "tasks") this.embedFilters.push(filter);
     return this;
   }
-  order() { return this; }
+  order(column: string, options?: { ascending?: boolean; nullsFirst?: boolean }) {
+    // Ordering by an embedded table's column, e.g. "tasks(due_date)", is ignored.
+    if (!column.includes("(")) {
+      const ascending = options?.ascending ?? true;
+      this.sorts.push({ column, ascending, nullsFirst: options?.nullsFirst ?? !ascending });
+    }
+    return this;
+  }
   limit(n: number) { this.max = n; return this; }
   range(from: number, to: number) { this.skip = from; this.max = to - from + 1; return this; }
   single() { this.mode = "single"; return this; }
@@ -110,6 +129,18 @@ class FakeQuery {
 
   then(resolve: (v: any) => any, reject?: (e: any) => any) {
     return Promise.resolve(this.run()).then(resolve, reject);
+  }
+
+  private compare(a: Row, b: Row): number {
+    for (const { column, ascending, nullsFirst } of this.sorts) {
+      const x = valueOf(a, column);
+      const y = valueOf(b, column);
+      if (x === y || (x == null && y == null)) continue;
+      if (x == null) return nullsFirst ? -1 : 1;
+      if (y == null) return nullsFirst ? 1 : -1;
+      return x < y === ascending ? -1 : 1;
+    }
+    return 0;
   }
 
   private run() {
@@ -130,7 +161,7 @@ class FakeQuery {
       data = matches();
       this.tables[this.table] = rows.filter((r) => !data.includes(r));
     } else {
-      data = matches();
+      data = matches().sort((a, b) => this.compare(a, b));
     }
 
     // Attach the linked task as `tasks`, or null when its filters drop it.

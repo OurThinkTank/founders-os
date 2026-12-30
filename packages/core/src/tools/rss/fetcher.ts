@@ -128,7 +128,7 @@ export async function fetchFeedContent(url: string): Promise<ParsedFeed> {
     }, new Uint8Array(0))
   );
 
-  return parseFeed(body, url);
+  return parseFeed(body);
 }
 
 /**

@@ -217,28 +217,3 @@ export const briefingTools: ToolMap = {
     },
   },
 };
-
-/**
- * Get the feed briefing signal for get_session_start.
- * Exported so surfaces/index.ts can call it directly without
- * going through the MCP tool registration.
- */
-export async function getFeedBriefingSignal(
-  ctx: ToolContext,
-  maxHeadlines = 8
-): Promise<{
-  total_subscriptions: number;
-  pinned_count: number;
-  headlines: { title: string; feed: string; tag: string }[];
-}> {
-  const handler = briefingTools.get_feed_briefing.handler as (
-    ctx: ToolContext,
-    params: { max_headlines?: number }
-  ) => Promise<{
-    total_subscriptions: number;
-    pinned_count: number;
-    headlines: { title: string; feed: string; tag: string }[];
-  }>;
-
-  return handler(ctx, { max_headlines: maxHeadlines });
-}

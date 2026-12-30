@@ -28,7 +28,7 @@ import { requireLiveRow, tagFilterParams, resolveTagList } from "../filters.js";
 import type { Render } from "../../types/render.js";
 import { findTransferPair, TRANSFER_IN, TRANSFER_OUT } from "./transfers.js";
 import type { ToolContext } from "../../types/context.js";
-import { validateTags } from "../tags/index.js";
+import { validateTags, withTagAdvice } from "../tags/index.js";
 import { ADDITIVE, DESTRUCTIVE, EDIT, READ_ONLY } from "../annotations.js";
 
 // Note on helpers used inside contextual handlers:
@@ -257,17 +257,7 @@ export const financialTools: ToolMap = {
       // Optional customer attribution. These tools run as the service role
       // (RLS bypassed), so this app-layer check is the tenant boundary:
       // mirror the category lookup exactly — id + company_id + deleted_at.
-      if (customer_id) {
-        const { data: cust, error: custErr } = await ctx.db
-          .from("customers")
-          .select("id")
-          .eq("id", customer_id)
-          .eq("company_id", ctx.companyId)
-          .is("deleted_at", null)
-          .single();
-        if (custErr || !cust)
-          throw new Error(`Customer not found: ${custErr?.message ?? "unknown error"}`);
-      }
+      if (customer_id) await requireLiveRow(ctx, "customers", customer_id, "Customer");
 
       const { data, error } = await ctx.db.rpc("create_financial_transaction", {
         p_company_id: ctx.companyId,
@@ -309,10 +299,7 @@ export const financialTools: ToolMap = {
         after_state: { date, description, amount: signedAmount, category_id, account_id, customer_id: customer_id ?? null, exclude_from_reports, tags: tags ?? [] },
       });
 
-      const result: Record<string, unknown> = { ...(data as Record<string, unknown>), tags: tags ?? [] };
-      if (tagResult.warnings.length > 0) result.tag_warnings = tagResult.warnings;
-      if (tagResult.auto_registered.length > 0) result.tags_auto_registered = tagResult.auto_registered;
-      return result;
+      return withTagAdvice({ ...(data as Record<string, unknown>), tags: tags ?? [] }, tagResult);
     },
   },
 
@@ -478,17 +465,7 @@ export const financialTools: ToolMap = {
       // When attributing (not detaching), the customer must exist in this
       // company and not be soft-deleted. Service role bypasses RLS, so this
       // app-layer check is the tenant boundary.
-      if (customer_id) {
-        const { data: cust, error: custErr } = await ctx.db
-          .from("customers")
-          .select("id")
-          .eq("id", customer_id)
-          .eq("company_id", ctx.companyId)
-          .is("deleted_at", null)
-          .single();
-        if (custErr || !cust)
-          throw new Error(`Customer not found: ${custErr?.message ?? "unknown error"}`);
-      }
+      if (customer_id) await requireLiveRow(ctx, "customers", customer_id, "Customer");
 
       const { data, error } = await ctx.db
         .from("financial_transactions")
@@ -546,10 +523,7 @@ export const financialTools: ToolMap = {
         after_state: { name, type, tags: tags ?? [] },
       });
 
-      const result: Record<string, unknown> = { ...(data as Record<string, unknown>) };
-      if (tagResult.warnings.length > 0) result.tag_warnings = tagResult.warnings;
-      if (tagResult.auto_registered.length > 0) result.tags_auto_registered = tagResult.auto_registered;
-      return result;
+      return withTagAdvice({ ...(data as Record<string, unknown>) }, tagResult);
     },
   },
 
@@ -647,10 +621,7 @@ export const financialTools: ToolMap = {
         after_state: { name, initial_balance, tags: tags ?? [] },
       });
 
-      const result: Record<string, unknown> = { ...(data as Record<string, unknown>) };
-      if (tagResult.warnings.length > 0) result.tag_warnings = tagResult.warnings;
-      if (tagResult.auto_registered.length > 0) result.tags_auto_registered = tagResult.auto_registered;
-      return result;
+      return withTagAdvice({ ...(data as Record<string, unknown>) }, tagResult);
     },
   },
 
@@ -808,17 +779,7 @@ export const financialTools: ToolMap = {
 
       // When customer_id is provided, validate it against the company first.
       // Service role bypasses RLS, so this app-layer check is the tenant boundary.
-      if (customer_id) {
-        const { data: cust, error: custErr } = await ctx.db
-          .from("customers")
-          .select("id")
-          .eq("id", customer_id)
-          .eq("company_id", ctx.companyId)
-          .is("deleted_at", null)
-          .single();
-        if (custErr || !cust)
-          throw new Error(`Customer not found: ${custErr?.message ?? "unknown error"}`);
-      }
+      if (customer_id) await requireLiveRow(ctx, "customers", customer_id, "Customer");
 
       // Pick the source view. Either customer_id or group_by_customer triggers
       // the by-customer view; everything else falls back to the original

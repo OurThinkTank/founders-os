@@ -9,7 +9,7 @@
 import { z } from "zod";
 import type { ToolMap } from "../register.js";
 import type { ToolContext } from "../../types/context.js";
-import { fetchFeedContent, chunkArray } from "./fetcher.js";
+import { fetchFeedContent } from "./fetcher.js";
 import { invalidateCache } from "./cache.js";
 import { STARTER_FEEDS } from "./data/starter-feeds.js";
 import {

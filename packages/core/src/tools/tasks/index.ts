@@ -22,10 +22,10 @@ import { requireOk } from "../results.js";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 import { registerToolMap, type ToolMap } from "../register.js";
-import { validateTags } from "../tags/index.js";
+import { validateTags, withTagAdvice } from "../tags/index.js";
 import { embed } from "../memory/embed.js";
 import { detectFirstRun, FIRST_RUN_HINT } from "../first-run.js";
-import { getToday, getLocalDateStr, checkDateDay, type Weekday } from "../dates.js";
+import { getLocalDateStr, checkDateDay, type Weekday } from "../dates.js";
 import { conflict } from "../conflict.js";
 import { handleRemove, removeResolutionParams, type RemoveMode, type RemoveResolution } from "../remove.js";
 import { requireLiveRow, tagFilterParams, resolveTagList } from "../filters.js";
@@ -337,14 +337,7 @@ export const taskTools: ToolMap = {
           throw new Error(`Task created but linking failed: ${linkError.message}`);
       }
 
-      const result: Record<string, unknown> = { success: true, task };
-      if (tagResult.warnings.length > 0) {
-        result.tag_warnings = tagResult.warnings;
-      }
-      if (tagResult.auto_registered.length > 0) {
-        result.tags_auto_registered = tagResult.auto_registered;
-      }
-      return result;
+      return withTagAdvice({ success: true, task }, tagResult);
     },
   },
 
@@ -552,14 +545,7 @@ export const taskTools: ToolMap = {
 
       if (error) throw new Error(`Failed to update task: ${error.message}`);
 
-      const result: Record<string, unknown> = { success: true, task: data };
-      if (tagResult.warnings.length > 0) {
-        result.tag_warnings = tagResult.warnings;
-      }
-      if (tagResult.auto_registered.length > 0) {
-        result.tags_auto_registered = tagResult.auto_registered;
-      }
-      return result;
+      return withTagAdvice({ success: true, task: data }, tagResult);
     },
   },
 

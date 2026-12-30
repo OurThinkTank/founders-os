@@ -557,14 +557,14 @@ async function restoreOne(
 
     // Children come back first: if one fails, the parent is still in the
     // trash and the restore can be tried again.
+    // Only what was deleted with the parent comes back, not records deleted earlier.
     if (entity_type === "customer") {
-      // Only what was deleted with the customer, not records deleted earlier.
       const match = { customer_id: entity_id, company_id: companyId, deleted_at: entity.deleted_at };
       await restoreChildren(supabase, "contacts", match);
       await restoreChildren(supabase, "interactions", match);
     }
     if (entity_type === "playbook") {
-      await restoreChildren(supabase, "playbook_steps", { playbook_id: entity_id });
+      await restoreChildren(supabase, "playbook_steps", { playbook_id: entity_id, deleted_at: entity.deleted_at });
     }
     if (entity_type === "project" && entity.slug) {
       await restoreProjectTag(supabase, companyId, entity.slug as string);

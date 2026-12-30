@@ -5,6 +5,16 @@ import { requireLiveRow } from "../filters.js";
 import type { ToolContext } from "../../types/context.js";
 import { ADDITIVE, DESTRUCTIVE, EDIT, READ_ONLY } from "../annotations.js";
 
+async function clearPrimaryContact(ctx: ToolContext, customerId: string): Promise<void> {
+  const { error } = await ctx.db
+    .from("contacts")
+    .update({ is_primary: false })
+    .eq("customer_id", customerId)
+    .eq("company_id", ctx.companyId)
+    .eq("is_primary", true);
+  if (error) throw new Error(`Could not replace the primary contact, nothing was saved: ${error.message}`);
+}
+
 export const contactTools = {
   add_contact: {
     title: "Add Contact",
@@ -38,12 +48,7 @@ export const contactTools = {
       await requireLiveRow(ctx, "customers", params.customer_id, "Customer");
 
       if (params.is_primary) {
-        await ctx.db
-          .from("contacts")
-          .update({ is_primary: false })
-          .eq("customer_id", params.customer_id)
-          .eq("company_id", ctx.companyId)
-          .eq("is_primary", true);
+        await clearPrimaryContact(ctx, params.customer_id);
       }
 
       const { data, error } = await ctx.db
@@ -91,22 +96,8 @@ export const contactTools = {
       }
 
       if (cleanUpdates.is_primary === true) {
-        const { data: contact } = await ctx.db
-          .from("contacts")
-          .select("customer_id")
-          .eq("id", contact_id)
-          .eq("company_id", ctx.companyId)
-          .is("deleted_at", null)
-          .single();
-
-        if (contact) {
-          await ctx.db
-            .from("contacts")
-            .update({ is_primary: false })
-            .eq("customer_id", contact.customer_id)
-            .eq("company_id", ctx.companyId)
-            .eq("is_primary", true);
-        }
+        const contact = await requireLiveRow(ctx, "contacts", contact_id, "Contact", "customer_id");
+        await clearPrimaryContact(ctx, contact.customer_id);
       }
 
       const { data, error } = await ctx.db

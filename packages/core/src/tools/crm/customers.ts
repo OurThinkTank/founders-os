@@ -3,7 +3,6 @@ import { z } from "zod";
 import { detectFirstRun, FIRST_RUN_HINT } from "../first-run.js";
 import { sanitizeSearchQuery } from "../../utils/sanitize.js";
 import { conflict } from "../conflict.js";
-import { writeAuditLog } from "../audit.js";
 import { handleRemove, removeResolutionParams, type RemoveMode, type RemoveResolution } from "../remove.js";
 import { tagFilterParams, resolveTagList, taskVisibilityFilter } from "../filters.js";
 import type { Render } from "../../types/render.js";
@@ -70,13 +69,14 @@ export const customerTools = {
       // Duplicate detection: search for similar existing customers
       if (!params.skip_duplicate_check) {
         const safeName = sanitizeSearchQuery(params.organization_name);
-        const { data: matches } = await ctx.db
+        const { data: matches, error: matchErr } = await ctx.db
           .from("customers")
           .select("id, organization_name, customer_type, customer_phase, city, state")
           .eq("company_id", ctx.companyId)
           .ilike("organization_name", `%${safeName}%`)
           .is("deleted_at", null)
           .limit(5);
+        requireOk("similar customers", { error: matchErr });
 
         if (matches && matches.length > 0) {
           return conflict(

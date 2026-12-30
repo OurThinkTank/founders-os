@@ -16,47 +16,20 @@ import { feedTools } from "../tools/rss/feeds.js";
 import { fetchFeedContent } from "../tools/rss/fetcher.js";
 import { surfaceTools } from "../tools/surfaces/index.js";
 import { taskTools } from "../tools/tasks/index.js";
-import { fakeDb, type Row } from "./helpers/fake-db.js";
-
-const base = { company_id: "ott", deleted_at: null };
-const OLD = "2026-01-01T00:00:00Z";
+import type { Row } from "./helpers/fake-db.js";
+import { base, failOn as failTable, makeCtx, OLD, seedTables, task } from "./helpers/setup.js";
 
 let tables: Record<string, Row[]>;
 let ctx: any;
 
-const task = (id: string, fields: Row = {}): Row => ({
-  ...base, id, title: id, status: "todo", priority: "medium", scope: "org", created_by: "vince",
-  assigned_to: null, due_date: null, tags: [], archived_at: null, updated_at: OLD, blocked_by_task_id: null, ...fields,
-});
 const link = (task_id: string, entity_id = "acme"): Row => ({ ...base, id: `l-${task_id}`, task_id, entity_type: "customer", entity_id });
 const run = (tools: any, name: string, params: Row = {}): Promise<any> => tools[name].handler(ctx, params);
 
-/** Makes every query on one table fail, or only the given operation. */
-function failOn(table: string, op?: "update" | "insert") {
-  const from = ctx.db.from;
-  ctx.db.from = (name: string) => {
-    const query: any = from(name);
-    if (name !== table) return query;
-    const fail = () => { query.then = (ok: any) => Promise.resolve({ data: null, count: null, error: { message: "timeout" } }).then(ok); };
-    if (!op) fail();
-    else {
-      const original = query[op].bind(query);
-      query[op] = (v: any) => { original(v); fail(); return query; };
-    }
-    return query;
-  };
-}
+const failOn = (table: string, op?: "update" | "insert") => failTable(ctx, table, op);
 
 beforeEach(() => {
-  tables = {
-    company_members: [{ id: "m1", company_id: "ott", user_id: "vince", is_owner: true, financial_access: "write" }],
-    customers: [{ ...base, id: "acme", organization_name: "Acme", customer_type: "client", customer_phase: "customer", tags: [] }],
-    tasks: [], task_links: [], task_notes: [], contacts: [], interactions: [], projects: [], tag_registry: [],
-    financial_transactions: [], financial_accounts: [], financial_categories: [], audit_log: [], memories: [],
-    playbooks: [], playbook_steps: [], playbook_runs: [], feeds: [],
-  };
-  const db = fakeDb(tables);
-  ctx = { db, admin: db, companyId: "ott", userId: "vince", identityMode: "env", isSoloMode: false };
+  tables = seedTables();
+  ctx = makeCtx(tables);
 });
 
 describe("get_pl_report", () => {
