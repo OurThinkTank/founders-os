@@ -410,7 +410,7 @@ export const memoryTools: ToolMap = {
       "creator can delete, a `conflict` response is returned with a preview so the user can " +
       "confirm; retry with resolution='confirm'.",
     parameters: z.object({
-      memory_id: z.string().uuid().describe("The UUID of the memory to delete."),
+      memory_id: z.guid().describe("The UUID of the memory to delete."),
       resolution: z
         .enum(["confirm", "cancel"])
         .optional()
@@ -506,7 +506,7 @@ export const memoryTools: ToolMap = {
       "preview showing the before/after change for user confirmation. " +
       "Retry with resolution='confirm' to apply after reviewing. Only the creator can update an org memory.",
     parameters: z.object({
-      memory_id: z.string().uuid().describe("The UUID of the memory to update."),
+      memory_id: z.guid().describe("The UUID of the memory to update."),
       content: z
         .string()
         .max(20000, "Memory content exceeds 20,000 characters. Split into multiple memories or summarize before storing.")

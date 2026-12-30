@@ -210,11 +210,10 @@ export const financialTools: ToolMap = {
         .number()
         .positive()
         .describe("Transaction amount (positive number — sign is derived from category type)."),
-      category_id: z.string().uuid().describe("UUID of the category (income or expense)."),
-      account_id: z.string().uuid().describe("UUID of the capital account to debit/credit."),
+      category_id: z.guid().describe("UUID of the category (income or expense)."),
+      account_id: z.guid().describe("UUID of the capital account to debit/credit."),
       customer_id: z
-        .string()
-        .uuid()
+        .guid()
         .optional()
         .describe("UUID of the customer this transaction is attributed to (e.g. a client payment). Optional."),
       exclude_from_reports: z
@@ -320,9 +319,9 @@ export const financialTools: ToolMap = {
         .regex(/^\d{4}-\d{2}-\d{2}$/)
         .optional()
         .describe("End date (YYYY-MM-DD, inclusive)."),
-      account_id: z.string().uuid().optional().describe("Filter by account UUID."),
-      category_id: z.string().uuid().optional().describe("Filter by category UUID."),
-      customer_id: z.string().uuid().optional().describe("Filter by customer UUID."),
+      account_id: z.guid().optional().describe("Filter by account UUID."),
+      category_id: z.guid().optional().describe("Filter by category UUID."),
+      customer_id: z.guid().optional().describe("Filter by customer UUID."),
       ...tagFilterParams,
       limit: z
         .number()
@@ -440,10 +439,9 @@ export const financialTools: ToolMap = {
       "Attribute an existing transaction to a customer, or detach it. " +
       "Pass a customer_id to attribute the transaction, or null to clear the attribution.",
     parameters: z.object({
-      transaction_id: z.string().uuid().describe("UUID of the transaction to update."),
+      transaction_id: z.guid().describe("UUID of the transaction to update."),
       customer_id: z
-        .string()
-        .uuid()
+        .guid()
         .nullable()
         .describe("UUID of the customer to attribute, or null to detach."),
     }),
@@ -680,11 +678,10 @@ export const financialTools: ToolMap = {
         .describe("Transfer date in YYYY-MM-DD format."),
       description: z.string().describe("Description of the transfer."),
       amount: z.coerce.number().positive().describe("Amount to transfer (positive number)."),
-      from_account_id: z.string().uuid().describe("Account to transfer from."),
-      to_account_id: z.string().uuid().describe("Account to transfer to."),
+      from_account_id: z.guid().describe("Account to transfer from."),
+      to_account_id: z.guid().describe("Account to transfer to."),
       category_id: z
-        .string()
-        .uuid()
+        .guid()
         .describe("Category to assign (typically a 'Transfer' income/expense category)."),
     }),
     handler: async (ctx: ToolContext, { date, description, amount, from_account_id, to_account_id, category_id }: {
@@ -767,8 +764,7 @@ export const financialTools: ToolMap = {
         .regex(/^\d{4}-\d{2}-\d{2}$/)
         .describe("End date (YYYY-MM-DD, inclusive)."),
       customer_id: z
-        .string()
-        .uuid()
+        .guid()
         .optional()
         .describe("Optional. Restrict the report to transactions attributed to this customer."),
       group_by_customer: z
@@ -929,8 +925,7 @@ export const financialTools: ToolMap = {
       "to keep the books balanced.",
     parameters: z.object({
       transaction_id: z
-        .string()
-        .uuid()
+        .guid()
         .describe("UUID of the transaction to remove."),
       ...removeResolutionParams,
       force_mode: z
@@ -1189,7 +1184,7 @@ export const financialTools: ToolMap = {
       "Accounts with active (non-deleted) transactions cannot be deleted - the delete " +
       "option becomes available once the account has no live transactions.",
     parameters: z.object({
-      account_id: z.string().uuid().describe("Account UUID to remove."),
+      account_id: z.guid().describe("Account UUID to remove."),
       ...removeResolutionParams,
     }),
     handler: async (ctx: ToolContext, { account_id, mode, resolution }: { account_id: string; mode?: RemoveMode; resolution?: RemoveResolution }) => {
@@ -1278,7 +1273,7 @@ export const financialTools: ToolMap = {
       "deleting (recoverable for 30 days). On first call, returns a `conflict` with ARCHIVE / DELETE / CANCEL. " +
       "Categories with active (non-deleted) transactions cannot be deleted.",
     parameters: z.object({
-      category_id: z.string().uuid().describe("Category UUID to remove."),
+      category_id: z.guid().describe("Category UUID to remove."),
       ...removeResolutionParams,
     }),
     handler: async (ctx: ToolContext, { category_id, mode, resolution }: { category_id: string; mode?: RemoveMode; resolution?: RemoveResolution }) => {

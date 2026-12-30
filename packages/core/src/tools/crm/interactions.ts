@@ -13,10 +13,9 @@ export const interactionTools = {
     description:
       "Record an interaction with a customer (email, call, meeting, demo, support ticket, event, or general note).",
     parameters: z.object({
-      customer_id: z.string().uuid().describe("Customer UUID"),
+      customer_id: z.guid().describe("Customer UUID"),
       contact_id: z
-        .string()
-        .uuid()
+        .guid()
         .optional()
         .describe("Optional: specific contact this interaction was with"),
       interaction_type: z
@@ -64,7 +63,7 @@ export const interactionTools = {
     annotations: READ_ONLY,
     description: "Get interaction history for a customer, with optional date range and type filter.",
     parameters: z.object({
-      customer_id: z.string().uuid().describe("Customer UUID"),
+      customer_id: z.guid().describe("Customer UUID"),
       interaction_type: z
         .enum(["email", "call", "meeting", "demo", "support", "event", "note"])
         .optional()
@@ -134,7 +133,7 @@ export const interactionTools = {
       "removal is a soft-delete, recoverable for 30 days, then purged. " +
       "On first call returns a `conflict` with DELETE / CANCEL options; pass `resolution` after the user decides.",
     parameters: z.object({
-      interaction_id: z.string().uuid().describe("Interaction UUID to remove."),
+      interaction_id: z.guid().describe("Interaction UUID to remove."),
       resolution: z
         .enum(["confirm", "cancel"])
         .optional()

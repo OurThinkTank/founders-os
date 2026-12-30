@@ -153,7 +153,7 @@ export const customerTools = {
     description:
       "Get a single customer with their contacts, recent interactions, and open tasks.",
     parameters: z.object({
-      customer_id: z.string().uuid().describe("Customer UUID"),
+      customer_id: z.guid().describe("Customer UUID"),
     }),
     handler: async (ctx: ToolContext, params: { customer_id: string }) => {
       const [customerRes, contactsRes, interactionsRes, openTasksRes] = await Promise.all([
@@ -208,7 +208,7 @@ export const customerTools = {
     annotations: EDIT,
     description: "Update fields on an existing customer record.",
     parameters: z.object({
-      customer_id: z.string().uuid().describe("Customer UUID"),
+      customer_id: z.guid().describe("Customer UUID"),
       organization_name: z.string().optional().describe("New organization name"),
       customer_type: z
         .enum(["client", "partner", "vendor", "investor", "other"])
@@ -464,7 +464,7 @@ export const customerTools = {
       "On first call, returns a `conflict` with ARCHIVE / DELETE / CANCEL options. " +
       "Pass `resolution` after the user decides. Contacts cascade on delete; history is preserved on archive.",
     parameters: z.object({
-      customer_id: z.string().uuid().describe("Customer UUID to remove."),
+      customer_id: z.guid().describe("Customer UUID to remove."),
       ...removeResolutionParams,
     }),
     handler: async (ctx: ToolContext, params: { customer_id: string; mode?: RemoveMode; resolution?: RemoveResolution }) => {

@@ -22,7 +22,7 @@ for (const [name, value] of Object.entries(core)) {
   if (!name.endsWith("Tools") || typeof value !== "object") continue;
   for (const [tool, def] of Object.entries(value as Record<string, any>)) {
     tools.add(tool);
-    const shape = def.parameters.shape ?? def.parameters._def?.schema?.shape ?? {};
+    const shape = def.parameters.shape;
     for (const param of Object.keys(shape)) params.add(param);
   }
 }

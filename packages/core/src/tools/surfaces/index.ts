@@ -69,7 +69,7 @@ export const surfaceTools: ToolMap = {
       entity_type: cardEntityType.describe(
         "Type of entity: customer | contact | transaction"
       ),
-      entity_id: z.string().uuid().describe("UUID of the entity."),
+      entity_id: z.guid().describe("UUID of the entity."),
     }),
     handler: async (ctx: ToolContext, {
       entity_type,

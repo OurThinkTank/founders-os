@@ -17,7 +17,7 @@ export const dashboardTools = {
       "Response includes a render field with tiered rendering guidance - check it before composing your reply.",
     parameters: z.object({
       days: z
-        .union([z.literal(7), z.literal(14), z.literal(30)])
+        .literal([7, 14, 30])
         .optional()
         .default(7)
         .describe(

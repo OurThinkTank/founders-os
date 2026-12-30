@@ -29,7 +29,7 @@ export const SubscribeFeedInput = z.object({
 });
 
 export const UnsubscribeFeedInput = z.object({
-  feed_id: z.string().uuid().describe("UUID of the feed subscription to remove"),
+  feed_id: z.guid().describe("UUID of the feed subscription to remove"),
 });
 
 export const ListFeedsInput = z.object({
@@ -41,13 +41,12 @@ export const ListFeedsInput = z.object({
 });
 
 export const PinFeedInput = z.object({
-  feed_id: z.string().uuid().describe("UUID of the feed"),
+  feed_id: z.guid().describe("UUID of the feed"),
 });
 
 export const GetFeedItemsInput = z.object({
   feed_id: z
-    .string()
-    .uuid()
+    .guid()
     .optional()
     .describe("UUID of a specific feed. Omit to fetch across all feeds."),
   tag: z.string().optional().describe("Filter feeds by tag"),
@@ -76,13 +75,12 @@ export const ListBookmarksInput = z.object({
 });
 
 export const RemoveBookmarkInput = z.object({
-  bookmark_id: z.string().uuid().describe("UUID of the bookmark to remove"),
+  bookmark_id: z.guid().describe("UUID of the bookmark to remove"),
 });
 
 export const RefreshFeedsInput = z.object({
   feed_id: z
-    .string()
-    .uuid()
+    .guid()
     .optional()
     .describe("Refresh a specific feed, or all if omitted"),
 });

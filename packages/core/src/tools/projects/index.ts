@@ -319,7 +319,7 @@ export const projectTools: ToolMap = {
       "Get a full project card: project details, associated tag, and all tasks/customers " +
       "carrying the project's tag. Tasks are grouped by status with recent items shown.",
     parameters: z.object({
-      project_id: z.string().uuid().describe("Project UUID."),
+      project_id: z.guid().describe("Project UUID."),
     }),
     handler: async (ctx: ToolContext, { project_id }: { project_id: string }) => {
       const companyId = ctx.companyId;
@@ -434,7 +434,7 @@ export const projectTools: ToolMap = {
       "with propagation conflict if the tag is in use. Status change to 'completed' or 'archived' " +
       "triggers a conflict if tasks with the project's tag are still open.",
     parameters: z.object({
-      project_id: z.string().uuid().describe("Project UUID."),
+      project_id: z.guid().describe("Project UUID."),
       name: z.string().optional().describe("New display name."),
       description: z.string().optional().describe("New description."),
       status: projectStatusEnum.optional().describe("New status."),
@@ -734,7 +734,7 @@ export const projectTools: ToolMap = {
       "On delete, the project record and its registry tag are removed but tasks/customers keep " +
       "the tag string in their arrays (orphaned). Run history referencing this project is preserved.",
     parameters: z.object({
-      project_id: z.string().uuid().describe("Project UUID to remove."),
+      project_id: z.guid().describe("Project UUID to remove."),
       ...removeResolutionParams,
     }),
     handler: async (ctx: ToolContext, {
