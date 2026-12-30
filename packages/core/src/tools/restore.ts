@@ -473,10 +473,10 @@ async function phaseBeforeArchive(
   supabase: SupabaseClient,
   companyId: string,
   customerId: string
-): Promise<string | null> {
+): Promise<{ phase: string; date: string } | null> {
   const { data, error } = await supabase
     .from("audit_log")
-    .select("before_state")
+    .select("before_state, created_at")
     .eq("company_id", companyId)
     .eq("entity_type", "customer")
     .eq("entity_id", customerId)
@@ -485,7 +485,7 @@ async function phaseBeforeArchive(
     .limit(1);
   if (error) throw new Error(`Failed to look up the customer's earlier phase: ${error.message}`);
   const phase = (data?.[0]?.before_state as { customer_phase?: string } | null)?.customer_phase;
-  return phase && CUSTOMER_PHASES.includes(phase) ? phase : null;
+  return phase && CUSTOMER_PHASES.includes(phase) ? { phase, date: String(data![0].created_at).slice(0, 10) } : null;
 }
 
 // Restores soft-deleted rows that went to the trash with their parent.
@@ -552,9 +552,11 @@ async function restoreOne(
   if (isArchived) {
     let activeValue = config.activeValue;
     if (entity_type === "customer") {
-      const phase = await phaseBeforeArchive(supabase, companyId, entity_id);
-      if (phase) activeValue = phase;
-      else note = `Its earlier phase is not on record, so it was set to "${activeValue}".`;
+      const earlier = await phaseBeforeArchive(supabase, companyId, entity_id);
+      if (earlier) {
+        activeValue = earlier.phase;
+        note = `Its phase was set back to "${earlier.phase}", as it was when archived on ${earlier.date}. Change it with update_customer if that is out of date.`;
+      } else note = `Its earlier phase is not on record, so it was set to "${activeValue}".`;
     }
     updates[config.archiveColumn] = activeValue;
     beforeState[config.archiveColumn] = entity[config.archiveColumn];

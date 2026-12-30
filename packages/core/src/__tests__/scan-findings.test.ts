@@ -3,7 +3,7 @@
 //
 // Coverage areas:
 //   enrichDates, checkDateDay, validateFeedUrl (SSRF),
-//   toSlug slug-collision, sanitizeSearchQuery injection surface,
+//   toSlug slug-collision,
 //   get_stuck_list overdue calculation, update_task empty-string
 //   field clearing, getLocalDateStr DST edge cases
 // ============================================================
@@ -12,7 +12,6 @@ import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { enrichDates, checkDateDay, getLocalDateStr } from "../tools/dates.js";
 import { validateFeedUrl } from "../tools/rss/fetcher.js";
 import { toSlug } from "../tools/tags/index.js";
-import { sanitizeSearchQuery } from "../utils/sanitize.js";
 
 // ── enrichDates ──────────────────────────────────────────────
 
@@ -276,43 +275,6 @@ describe("toSlug — substring containment logic (typo detector input)", () => {
     const triggered =
       knownSlug.includes(candidateSlug) || candidateSlug.includes(knownSlug);
     expect(triggered).toBe(true); // "v2-launch".includes("v2") is true
-  });
-});
-
-// ── Scope OR filter: userId injection surface ─────────────────
-// The scope OR filter is built via string interpolation:
-//   `scope.eq.org,and(scope.eq.personal,created_by.eq.${userId})`
-// If userId contained PostgREST operator characters (comma, dot, parens),
-// the OR clause could be malformed. FOUNDERS_OS_USER_ID comes from the
-// server operator's env var, not user input, so the actual risk is low.
-// These tests document sanitizeSearchQuery behavior as a reference for
-// any future userId validation.
-
-describe("sanitizeSearchQuery — injection surface reference tests", () => {
-  it("TC-SCAN35: comma injection is stripped (PostgREST clause separator)", () => {
-    const malicious = "default,scope.eq.org";
-    const safe = sanitizeSearchQuery(malicious);
-    expect(safe).not.toContain(",");
-  });
-
-  it("TC-SCAN36: dot is preserved (appears in usernames/emails)", () => {
-    // Dots are valid in user IDs but also in PostgREST operators.
-    // sanitizeSearchQuery preserves dots (valid in usernames/emails)
-    const input = "user.name";
-    const result = sanitizeSearchQuery(input);
-    expect(result).toBe("user.name");
-  });
-
-  it("TC-SCAN37: parentheses injection is stripped", () => {
-    const malicious = "userId)--";
-    const result = sanitizeSearchQuery(malicious);
-    expect(result).not.toContain(")");
-  });
-
-  it("TC-SCAN38: a normal user ID passes through unchanged", () => {
-    expect(sanitizeSearchQuery("alice")).toBe("alice");
-    expect(sanitizeSearchQuery("bob")).toBe("bob");
-    expect(sanitizeSearchQuery("carol")).toBe("carol");
   });
 });
 

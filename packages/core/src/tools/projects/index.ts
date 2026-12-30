@@ -610,12 +610,21 @@ export const projectTools: ToolMap = {
               .eq("id", oldTag.id)
               .eq("company_id", companyId);
 
-            if (tagUpdateErr) {
+            if (tagUpdateErr?.code === "23505") {
+              const { data: taken } = await ctx.db
+                .from("tag_registry")
+                .select("name, archived")
+                .eq("company_id", companyId)
+                .eq("slug", newSlug)
+                .is("deleted_at", null)
+                .maybeSingle();
               throw new Error(
-                tagUpdateErr.code === "23505"
-                  ? `The project was not renamed: tag "${newTagName}" already exists. Choose a different name, or remove that tag first.`
-                  : `The project was not renamed: its tag could not be updated: ${tagUpdateErr.message}`
+                `The project was not renamed: ${taken?.archived ? "an archived tag" : "the tag"} "${taken?.name ?? newTagName}" already exists, ` +
+                `and the two tags would be merged for good. Choose a different name, or delete that tag with remove_tag first.`
               );
+            }
+            if (tagUpdateErr) {
+              throw new Error(`The project was not renamed: its tag could not be updated: ${tagUpdateErr.message}`);
             }
             if (doCascade) {
               // Propagate to tasks and customers

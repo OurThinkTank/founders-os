@@ -30,6 +30,11 @@ function valueOf(row: Row, column: string): any {
   return field ? row[name]?.[field] : row[name];
 }
 
+function ilikeMatches(value: any, like: string): boolean {
+  const pattern = like.replace(/[.*+?^${}()|[\]\\]/g, "\\$&").replace(/%/g, ".*").replace(/_/g, ".");
+  return new RegExp(`^${pattern}$`, "is").test(String(value ?? ""));
+}
+
 /** Evaluates one term of an .or() filter, e.g. "scope.eq.org" or "and(...)". */
 function termMatches(row: Row, term: string): boolean {
   if (term.startsWith("and(")) return splitTop(term.slice(4, -1)).every((t) => termMatches(row, t));
@@ -38,10 +43,7 @@ function termMatches(row: Row, term: string): boolean {
   const value = rest.join(".");
   if (op === "eq") return String(row[column]) === value;
   if (op === "neq") return String(row[column]) !== value;
-  if (op === "ilike") {
-    const pattern = value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&").replace(/%/g, ".*").replace(/_/g, ".");
-    return new RegExp(`^${pattern}$`, "is").test(String(row[column] ?? ""));
-  }
+  if (op === "ilike") return ilikeMatches(row[column], value);
   if (op === "is" && value === "null") return row[column] == null;
   throw new Error(`fake db: unsupported filter ${term}`);
 }
@@ -103,11 +105,7 @@ class FakeQuery {
     const prefix = pattern.replace(/%$/, "");
     return this.where(c, (x) => typeof x === "string" && x.startsWith(prefix));
   }
-  /** Handles only patterns of the form "%text%". */
-  ilike(c: string, pattern: string) {
-    const text = pattern.replace(/^%|%$/g, "").toLowerCase();
-    return this.where(c, (x) => String(x ?? "").toLowerCase().includes(text));
-  }
+  ilike(c: string, pattern: string) { return this.where(c, (x) => ilikeMatches(x, pattern)); }
   /** Matches when every word of an "a & b" query is in the column. */
   textSearch(c: string, query: string) {
     return this.where(c, (x) => query.split(" & ").every((w) => String(x ?? "").toLowerCase().includes(w.toLowerCase())));

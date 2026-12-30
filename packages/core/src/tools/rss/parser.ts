@@ -213,7 +213,7 @@ function toText(xml: string): string {
 const XML_CODES: Record<string, string> = { amp: "&", lt: "<", gt: ">", quot: '"', apos: "'" };
 
 /** Decodes the codes XML defines, once: `&amp;lt;` becomes `&lt;`. */
-function decodeXml(text: string): string {
+export function decodeXml(text: string): string {
   return text.replace(/&(?:#(\d{1,7})|#x([\da-f]{1,6})|(amp|lt|gt|quot|apos));/gi, (code, dec, hex, name) => {
     if (name) return XML_CODES[name.toLowerCase()];
     const point = dec ? parseInt(dec, 10) : parseInt(hex, 16);

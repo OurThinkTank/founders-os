@@ -75,7 +75,7 @@ export const interactionTools = {
       to_date: z
         .string()
         .optional()
-        .describe("Only show interactions on or before this date (ISO 8601). A date without a time includes that whole day."),
+        .describe("Only show interactions on or before this date (ISO 8601). A date without a time includes that whole day in UTC. For the user's own day, pass a time with its offset."),
       since: z
         .string()
         .optional()

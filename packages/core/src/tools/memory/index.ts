@@ -52,7 +52,8 @@ async function checkForDuplicate(
   companyId: string,
   scope: "org" | "personal",
   project: string | null,
-  newContent: string
+  newContent: string,
+  kind?: string
 ): Promise<ReturnType<typeof conflict> | null> {
   const scopeFilter = scope === "org" ? "org" : "personal";
 
@@ -79,8 +80,10 @@ async function checkForDuplicate(
     : newContent;
 
   // Only the creator can update an org memory, so offer it only to them.
-  let canUpdate = scope === "personal";
-  if (!canUpdate) {
+  // A checkpoint is a new timeline entry: an update would keep the old
+  // date and handoff document.
+  let canUpdate = scope === "personal" && kind !== "checkpoint";
+  if (!canUpdate && kind !== "checkpoint") {
     const { data: existing } = await supabase
       .from("memories")
       .select("created_by")
@@ -241,7 +244,7 @@ export const memoryTools: ToolMap = {
       // Check for near-duplicate before inserting
       if (!skipDedup) {
         const dupConflict = await checkForDuplicate(
-          ctx.db, embedding, callerUserId, ctx.companyId, scope, project ?? null, content
+          ctx.db, embedding, callerUserId, ctx.companyId, scope, project ?? null, content, kind
         );
         if (dupConflict) return dupConflict;
       }
@@ -708,7 +711,7 @@ export const memoryTools: ToolMap = {
       // Check for near-duplicate before inserting
       if (!skipDedup) {
         const dupConflict = await checkForDuplicate(
-          ctx.db, embedding, callerUserId, ctx.companyId, scope, project ?? null, session_summary
+          ctx.db, embedding, callerUserId, ctx.companyId, scope, project ?? null, session_summary, kind
         );
         if (dupConflict) return dupConflict;
       }

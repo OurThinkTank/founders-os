@@ -151,25 +151,27 @@ Tool: get_session_start
 Params: {}
 ```
 
+It returns today's date and a list of tools to call. Call those tools
+together, then build the picture from their results.
+
 ### Expected result
 
-The session start returns a cross-domain summary: task counts, overdue
-items, CRM activity, financial pulse, feed unread counts, and suggested
-actions. Some sections may be empty if the user is new - that's fine and
+Together, the tools on the list return task counts, overdue items, CRM
+activity and feed headlines. Some sections may be empty if the user is new - that's fine and
 worth noting naturally ("It's pretty quiet right now, which makes sense
 if you're just getting started").
 
 ### What to explain after
 
-Present the session start results visually. Walk through what each section
+Present the results visually. Walk through what each section
 represents in plain language:
 
 - "This top section is your task overview - what's due, what's overdue,
   what's coming up."
 - "Down here is your pipeline - how many leads or customers you're
   tracking."
-- "And this is your news digest and financial pulse - a quick glance at
-  what's happening."
+- "And these are your news headlines - a quick glance at what's
+  happening."
 
 Don't dwell on empty sections. If something is empty, acknowledge it
 briefly and move on. The point is to show the user that one question gives

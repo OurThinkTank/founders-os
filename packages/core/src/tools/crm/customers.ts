@@ -1,7 +1,7 @@
 import { requireOk } from "../results.js";
 import { z } from "zod";
 import { detectFirstRun, FIRST_RUN_HINT } from "../first-run.js";
-import { sanitizeSearchQuery } from "../../utils/sanitize.js";
+import { searchWords } from "../../utils/sanitize.js";
 import { conflict } from "../conflict.js";
 import { handleRemove, removeResolutionParams, type RemoveMode, type RemoveResolution } from "../remove.js";
 import { tagFilterParams, resolveTagList, taskVisibilityFilter } from "../filters.js";
@@ -68,14 +68,16 @@ export const customerTools = {
     }) => {
       // Duplicate detection: search for similar existing customers
       if (!params.skip_duplicate_check) {
-        const safeName = sanitizeSearchQuery(params.organization_name);
-        const { data: matches, error: matchErr } = await ctx.db
+        let similar = ctx.db
           .from("customers")
           .select("id, organization_name, customer_type, customer_phase, city, state")
           .eq("company_id", ctx.companyId)
-          .ilike("organization_name", `%${safeName}%`)
           .is("deleted_at", null)
           .limit(5);
+        for (const word of searchWords(params.organization_name)) {
+          similar = similar.ilike("organization_name", `%${word}%`);
+        }
+        const { data: matches, error: matchErr } = await similar;
         requireOk("similar customers", { error: matchErr });
 
         if (matches && matches.length > 0) {
@@ -272,9 +274,6 @@ export const customerTools = {
       limit: z.number().min(1).max(100).default(25).describe("Max results to return"),
     }),
     handler: async (ctx: ToolContext, params: { query: string; customer_type?: string; customer_phase?: string; tag?: string; tags?: string[]; tag_match?: "all" | "any"; limit?: number }) => {
-      // Sanitize before any interpolation into PostgREST filter strings
-      const safeQuery = sanitizeSearchQuery(params.query);
-
       let searchStrategy: "fts" | "ilike_fallback" = "fts";
 
       const tagList = resolveTagList(params.tag, params.tags);
@@ -293,7 +292,8 @@ export const customerTools = {
       const { data: ftsData, error: ftsError } = await filtered()
         .textSearch(
           "organization_name",
-          safeQuery.split(/\s+/).filter(Boolean).join(" & "),
+          // Quotes and a leading "-" are search operators here.
+          params.query.slice(0, 100).split(/[\s"]+/).map((w) => w.replace(/^-+/, "")).filter(Boolean).join(" & "),
           { type: "websearch" }
         )
         .limit(params.limit || 25);
@@ -301,11 +301,14 @@ export const customerTools = {
       let results = ftsData;
       if (ftsError || !ftsData?.length) {
         searchStrategy = "ilike_fallback";
-        const { data, error } = await filtered()
-          .or(
-            `organization_name.ilike.%${safeQuery}%,city.ilike.%${safeQuery}%,state.ilike.%${safeQuery}%`
-          )
-          .limit(params.limit || 25);
+        let search = filtered().limit(params.limit || 25);
+        // Every word has to match, in any of these fields.
+        for (const word of searchWords(params.query)) {
+          search = search.or(
+            ["organization_name", "city", "state"].map((field) => `${field}.ilike.%${word}%`).join(",")
+          );
+        }
+        const { data, error } = await search;
         if (error) throw new Error(`Search failed: ${error.message}`);
         results = data;
       }

@@ -722,11 +722,9 @@ export const playbookTools: ToolMap = {
             : "No external connectors required.",
       };
 
-      const usesCustomer = steps.some((s) =>
-        /\{\{(customer|contact)\./.test(
-          JSON.stringify([s.title, s.description, s.fallback_task, s.params])
-        )
-      );
+      const stepText = JSON.stringify(steps.map((s) => [s.title, s.description, s.fallback_task, s.params]));
+      const usesPlaceholder = (name: string) => stepText.includes(`{{${name}`);
+      const usesCustomer = usesPlaceholder("customer.") || usesPlaceholder("contact.");
 
       // ── Preflight mode: return requirements without executing ──
       if (preflight_only) {
@@ -784,13 +782,28 @@ export const playbookTools: ToolMap = {
             .eq("is_primary", true)
             .eq("is_active", true)
             .is("deleted_at", null)
-            .single(),
+            .limit(1),
         ]);
 
         if (custRes.error)
           throw new Error(`Customer not found: ${custRes.error.message}`);
+        requireOk("primary contact", contactRes);
         customer = custRes.data as CustomerRow;
-        if (!contactRes.error) primaryContact = contactRes.data as ContactRow;
+        primaryContact = (contactRes.data?.[0] as ContactRow | undefined) ?? null;
+
+        const missing = !primaryContact
+          ? "a primary contact"
+          : usesPlaceholder("contact.primary.email") && !primaryContact.email
+            ? "an email address for the primary contact"
+            : null;
+        if (missing && usesPlaceholder("contact.")) {
+          return {
+            success: false,
+            message:
+              `This playbook fills in contact details, but "${customer.organization_name}" does not have ${missing}. ` +
+              "Nothing was created. Add it with add_contact or update_contact, then run the playbook again.",
+          };
+        }
       }
 
       const placeholders: PlaceholderContext = {
