@@ -474,7 +474,7 @@ export const tagTools: ToolMap = {
       "is returned asking whether to rename it everywhere. Set cascade=true or cascade=false " +
       "to skip the conflict.",
     parameters: z.object({
-      tag_id: z.string().uuid().describe("Tag registry UUID."),
+      tag_id: z.guid().describe("Tag registry UUID."),
       new_name: z.string().describe("New display name for the tag."),
       cascade: z
         .boolean()
@@ -744,7 +744,7 @@ export const tagTools: ToolMap = {
       "removing the project instead. On delete, pass cascade=true to also strip the tag " +
       "from all tasks, customers, and financial records that use it.",
     parameters: z.object({
-      tag_id: z.string().uuid().describe("Tag registry UUID to remove."),
+      tag_id: z.guid().describe("Tag registry UUID to remove."),
       ...removeResolutionParams,
       cascade: z
         .boolean()

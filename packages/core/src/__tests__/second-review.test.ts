@@ -11,9 +11,18 @@ import { memberTools } from "../tools/members/index.js";
 import { restoreTools } from "../tools/restore.js";
 import { fetchFeedContent, validateFeedUrl } from "../tools/rss/fetcher.js";
 import { parseFeed } from "../tools/rss/parser.js";
+import { bookmarkTools } from "../tools/rss/bookmarks.js";
+import { memoryTools } from "../tools/memory/index.js";
+import { projectTools } from "../tools/projects/index.js";
 import { fakeDb, type Row } from "./helpers/fake-db.js";
 
 vi.mock("node:dns/promises", () => ({ lookup: vi.fn(async () => [{ address: "93.184.215.14", family: 4 }]) }));
+
+vi.mock("../tools/memory/embed.js", () => ({ embed: async () => [1] }));
+vi.mock("../tools/rss/cache.js", async (original) => ({
+  ...(await original<object>()),
+  getCachedItemByIndex: () => ({ guid: "https://x.com/?a=1&b=2", title: "New title" }),
+}));
 
 let tables: Record<string, Row[]>;
 let db: any;
@@ -143,5 +152,69 @@ describe("transfers and restores", () => {
   });
   it("refuses new_name for other types", async () => {
     await expect(run(restoreTools, "restore_item", { entity_type: "task", entity_id: "t", new_name: "x" })).rejects.toThrow(/new_name/);
+  });
+});
+
+describe("customer names", () => {
+  const names = ["O'Brien & Sons, Inc.", "José's Café", "山田商店", "Acme Two"];
+  const rows = () => names.map((organization_name, i) => ({ id: String(i), company_id: "ott", organization_name, city: "Zürich", state: null, customer_phase: "lead" }));
+  it.each([
+    ["O\u2019Brien", ["0"]], ["O'Brien and", []], ["Sons & O'Brien", ["0"]], ["José", ["1"]], ["cafe\u0301", ["1"]],
+    ["山田", ["2"]], ["Acme Zürich", ["3"]], ["zürich", ["0", "1", "2", "3"]], ["Acme Two.", ["3"]],
+  ])("search_customers finds %s", async (query, ids) => {
+    tables.customer_summary = rows();
+    const res = await run(customerTools, "search_customers", { query });
+    expect(res.results.map((r: Row) => r.id)).toEqual(ids);
+  });
+  it.each([["O'Brien & Sons Inc", "0"], ["José\u2019s Café", "1"], ["山田商店", "2"], ["Acme Two.", "3"]])(
+    "add_customer notices that %s exists", async (organization_name, id) => {
+      tables.customers = rows();
+      const res = await run(customerTools, "add_customer", { organization_name });
+      expect(res.conflict.options[0].value).toEqual({ customer_id: id });
+      expect(tables.customers).toHaveLength(4);
+    });
+  it("add_customer adds a new name", async () => {
+    tables.customers = rows();
+    expect(await run(customerTools, "add_customer", { organization_name: "García 田中" })).toMatchObject({ success: true });
+  });
+});
+
+describe("remaining findings", () => {
+  it("restore_item says which phase a customer went back to", async () => {
+    tables.customers = [{ id: "c", company_id: "ott", organization_name: "Acme", customer_phase: "inactive" }];
+    tables.audit_log = [{ company_id: "ott", entity_type: "customer", entity_id: "c", action: "archive_customer", before_state: { customer_phase: "lead" }, created_at: "2026-03-04T10:00:00Z" }];
+    const res = await run(restoreTools, "restore_item", { entity_type: "customer", entity_id: "c" });
+    expect(JSON.stringify(res)).toMatch(/set back to .*lead.*archived on 2026-03-04/);
+    expect(tables.customers[0].customer_phase).toBe("lead");
+  });
+  it("update_project says when an archived tag has the name", async () => {
+    tables.projects = [{ id: "p", company_id: "ott", name: "Site", slug: "site", tag_name: "#site", status: "active" }];
+    tables.tag_registry = [
+      { id: "t", company_id: "ott", name: "#site", slug: "site" },
+      { id: "u", company_id: "ott", name: "shop", slug: "shop", archived: true },
+    ];
+    const from = db.from;
+    db.from = (table: string) => {
+      const query = from(table);
+      if (table === "tag_registry") query.update = () => ({ eq: () => ({ eq: async () => ({ error: { code: "23505", message: "duplicate" } }) }) });
+      return query;
+    };
+    await expect(run(projectTools, "update_project", { project_id: "p", name: "Shop" })).rejects.toThrow(/archived tag "shop" already exists.*remove_tag/);
+    expect(tables.projects[0].name).toBe("Site");
+  });
+  it.each([["checkpoint", ["store_anyway", "skip"]], ["fact", ["update_existing", "store_anyway", "skip"]]])(
+    "a similar %s offers %j", async (kind, keys) => {
+      for (const [scope, name, text] of [["org", "memory_store", "content"], ["personal", "memory_summarize_and_store", "session_summary"]]) {
+        tables.memories = [{ id: "m", company_id: "ott", created_by: "vince" }];
+        db.rpc = async () => ({ data: [{ id: "m", content: "old", score: 0.99 }], error: null });
+        const res = await run(memoryTools, name, { [text]: "new", scope, kind });
+        expect(res.conflict.options.map((o: Row) => o.key)).toEqual(keys);
+      }
+    });
+  it("bookmark_item reuses a bookmark saved with XML codes in its id", async () => {
+    const saved = (id: string, guid: string, user_id = "vince") => ({ id, company_id: "ott", user_id, guid, feed_url: "f" });
+    tables.feed_bookmarks = [saved("a", "https://x.com/?a=1&#038;b=2"), saved("b", "https://x.com/?a=1&amp;b=2", "doug")];
+    await run(bookmarkTools, "bookmark_item", { feed_url: "f", item_index: 1 });
+    expect(tables.feed_bookmarks.slice(0, 2).map((b) => b.guid)).toEqual(["https://x.com/?a=1&b=2", "https://x.com/?a=1&amp;b=2"]);
   });
 });

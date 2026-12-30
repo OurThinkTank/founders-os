@@ -61,16 +61,12 @@ const allTools = {
   ...tagTools,
   ...memberTools,
   ...surfaceTools,
-} as Record<string, { parameters?: { shape?: Record<string, unknown>; _def?: { schema?: { shape?: Record<string, unknown> } } } }>;
+} as Record<string, { parameters: { shape: Record<string, unknown> } }>;
 
 // tool name -> Set of allowed top-level param names (from the zod shape).
 const toolParams = new Map<string, Set<string>>();
 for (const [name, def] of Object.entries(allTools)) {
-  const schema = def?.parameters;
-  // Plain ZodObject exposes `.shape`; a wrapped schema (ZodEffects from
-  // `.transform()`/`.refine()`) exposes it under `_def.schema.shape`.
-  const shape = schema?.shape ?? schema?._def?.schema?.shape ?? {};
-  toolParams.set(name, new Set(Object.keys(shape)));
+  toolParams.set(name, new Set(Object.keys(def.parameters.shape)));
 }
 
 const demosDir = resolve(dirname(fileURLToPath(import.meta.url)), "../../demos");

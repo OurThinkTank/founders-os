@@ -319,7 +319,7 @@ export const projectTools: ToolMap = {
       "Get a full project card: project details, associated tag, and all tasks/customers " +
       "carrying the project's tag. Tasks are grouped by status with recent items shown.",
     parameters: z.object({
-      project_id: z.string().uuid().describe("Project UUID."),
+      project_id: z.guid().describe("Project UUID."),
     }),
     handler: async (ctx: ToolContext, { project_id }: { project_id: string }) => {
       const companyId = ctx.companyId;
@@ -434,7 +434,7 @@ export const projectTools: ToolMap = {
       "with propagation conflict if the tag is in use. Status change to 'completed' or 'archived' " +
       "triggers a conflict if tasks with the project's tag are still open.",
     parameters: z.object({
-      project_id: z.string().uuid().describe("Project UUID."),
+      project_id: z.guid().describe("Project UUID."),
       name: z.string().optional().describe("New display name."),
       description: z.string().optional().describe("New description."),
       status: projectStatusEnum.optional().describe("New status."),
@@ -610,12 +610,21 @@ export const projectTools: ToolMap = {
               .eq("id", oldTag.id)
               .eq("company_id", companyId);
 
-            if (tagUpdateErr) {
+            if (tagUpdateErr?.code === "23505") {
+              const { data: taken } = await ctx.db
+                .from("tag_registry")
+                .select("name, archived")
+                .eq("company_id", companyId)
+                .eq("slug", newSlug)
+                .is("deleted_at", null)
+                .maybeSingle();
               throw new Error(
-                tagUpdateErr.code === "23505"
-                  ? `The project was not renamed: tag "${newTagName}" already exists. Choose a different name, or remove that tag first.`
-                  : `The project was not renamed: its tag could not be updated: ${tagUpdateErr.message}`
+                `The project was not renamed: ${taken?.archived ? "an archived tag" : "the tag"} "${taken?.name ?? newTagName}" already exists, ` +
+                `and the two tags would be merged for good. Choose a different name, or delete that tag with remove_tag first.`
               );
+            }
+            if (tagUpdateErr) {
+              throw new Error(`The project was not renamed: its tag could not be updated: ${tagUpdateErr.message}`);
             }
             if (doCascade) {
               // Propagate to tasks and customers
@@ -734,7 +743,7 @@ export const projectTools: ToolMap = {
       "On delete, the project record and its registry tag are removed but tasks/customers keep " +
       "the tag string in their arrays (orphaned). Run history referencing this project is preserved.",
     parameters: z.object({
-      project_id: z.string().uuid().describe("Project UUID to remove."),
+      project_id: z.guid().describe("Project UUID to remove."),
       ...removeResolutionParams,
     }),
     handler: async (ctx: ToolContext, {

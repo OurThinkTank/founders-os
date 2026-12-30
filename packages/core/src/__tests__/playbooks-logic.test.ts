@@ -77,9 +77,19 @@ describe("run_playbook placeholders", () => {
     expect(await title("{{customer.slug}}")).toBe(slug);
   });
 
-  it("leaves the contact blank when there is no primary contact", async () => {
+  it("creates nothing when the contact details it needs are missing", async () => {
+    const attempt = async (text: string) => {
+      tables.playbook_steps = [step("s", { title: text })];
+      return run("run_playbook", { playbook_id: PB, customer_id: "acme", start_date: "2026-05-01" });
+    };
+    tables.contacts[0].email = null;
+    expect(await attempt("Email {{contact.primary.email}}")).toMatchObject({ success: false, message: expect.stringContaining("an email address") });
+    expect(await attempt("Call {{contact.primary.name}}")).toMatchObject({ success: true });
+    const before = tables.tasks.length;
     tables.contacts = [];
-    expect(await title("Call {{contact.primary.name}}.")).toBe("Call .");
+    expect(await attempt("Call {{contact.primary.name}}")).toMatchObject({ success: false, message: expect.stringContaining("a primary contact") });
+    expect(tables.tasks).toHaveLength(before);
+    expect(await attempt("Call {{customer.name}}")).toMatchObject({ success: true });
   });
 
   it("fills in nested action params and leaves other values alone", async () => {

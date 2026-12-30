@@ -350,7 +350,7 @@ This is a smell-test checklist, not a compliance report. Cross-LLM evals and aut
 - Use `z.object({...})` — not an inline shape. This is required by `registerToolMap`.
 - Every parameter needs a `.describe(...)`. The AI reads these.
 - Use `.optional()` for optional fields; provide sensible defaults in the handler signature.
-- UUIDs: use `z.string().uuid()`.
+- UUIDs: use `z.guid()`. It accepts any UUID-shaped id. In zod 4, `uuid()` rejects ids that don't follow the UUID standard, which Postgres allows.
 - Dates: use `z.string().regex(/^\d{4}-\d{2}-\d{2}$/)` for YYYY-MM-DD.
 
 **Handlers**
