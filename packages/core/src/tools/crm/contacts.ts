@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { sanitizeSearchQuery } from "../../utils/sanitize.js";
+import { searchWords } from "../../utils/sanitize.js";
 import { handleRemove, removeResolutionParams, type RemoveMode, type RemoveResolution } from "../remove.js";
 import { requireLiveRow } from "../filters.js";
 import type { ToolContext } from "../../types/context.js";
@@ -124,10 +124,8 @@ export const contactTools = {
       limit: z.number().min(1).max(50).default(10).describe("Max results to return"),
     }),
     handler: async (ctx: ToolContext, params: { query: string; limit?: number }) => {
-      // Sanitize before interpolating into PostgREST filter strings
-      const q = sanitizeSearchQuery(params.query.trim());
       const limit = params.limit || 10;
-      const parts = q.split(/\s+/).filter(Boolean);
+      const parts = searchWords(params.query);
 
       let search = ctx.db
         .from("contacts")

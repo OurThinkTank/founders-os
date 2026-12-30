@@ -14,21 +14,23 @@ export function parseFeed(raw: string): ParsedFeed {
     return parseJsonFeed(trimmed);
   }
 
+  const xml = escapeCdata(trimmed);
+
   // Detect Atom vs RSS
-  if (trimmed.includes("<feed") && trimmed.includes('xmlns="http://www.w3.org/2005/Atom"')) {
-    return parseAtom(trimmed);
+  if (xml.includes("<feed") && xml.includes('xmlns="http://www.w3.org/2005/Atom"')) {
+    return parseAtom(xml);
   }
 
-  if (trimmed.includes("<rss") || trimmed.includes("<channel>")) {
-    return parseRss2(trimmed);
+  if (xml.includes("<rss") || xml.includes("<channel>")) {
+    return parseRss2(xml);
   }
 
-  if (trimmed.includes("rdf:RDF") || trimmed.includes("<rdf:")) {
-    return parseRdf(trimmed);
+  if (xml.includes("rdf:RDF") || xml.includes("<rdf:")) {
+    return parseRdf(xml);
   }
 
   // Fallback: try RSS2 parsing
-  return parseRss2(trimmed);
+  return parseRss2(xml);
 }
 
 // ── RSS 2.0 ─────────────────────────────────────────────────────────
@@ -186,19 +188,26 @@ function extractTagText(xml: string, tag: string): string | undefined {
 const CDATA_START = "<![CDATA[";
 const CDATA_END = "]]>";
 
-/** Drops tags and decodes XML codes. CDATA sections are kept as they are. */
-function toText(xml: string): string {
-  let text = "";
+/**
+ * Rewrites CDATA sections as escaped text, which means the same in XML. Tags
+ * inside them can then not be mistaken for the feed's own.
+ */
+function escapeCdata(xml: string): string {
+  let out = "";
   let pos = 0;
   for (;;) {
     const start = xml.indexOf(CDATA_START, pos);
     const end = start < 0 ? -1 : xml.indexOf(CDATA_END, start);
-    const markup = end < 0 ? xml.slice(pos) : xml.slice(pos, start);
-    text += decodeXml(markup.replace(/<[^<>]+>/g, ""));
-    if (end < 0) return text.trim();
-    text += xml.slice(start + CDATA_START.length, end);
+    if (end < 0) return out + xml.slice(pos);
+    const text = xml.slice(start + CDATA_START.length, end);
+    out += xml.slice(pos, start) + text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
     pos = end + CDATA_END.length;
   }
+}
+
+/** Drops tags and decodes XML codes. */
+function toText(xml: string): string {
+  return decodeXml(xml.replace(/<[^<>]+>/g, "")).trim();
 }
 
 const XML_CODES: Record<string, string> = { amp: "&", lt: "<", gt: ">", quot: '"', apos: "'" };

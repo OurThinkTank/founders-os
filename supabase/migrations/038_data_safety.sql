@@ -79,6 +79,12 @@ declare
   v_out financial_transactions;
   v_in  financial_transactions;
 begin
+  -- Lock both accounts in a fixed order, so two opposite transfers at the
+  -- same moment wait for each other instead of failing.
+  perform 1 from financial_accounts
+    where id in (p_from_account_id, p_to_account_id)
+    order by id for update;
+
   v_out := create_financial_transaction(
     p_company_id, p_date, p_out_description, -abs(p_amount), p_category_id,
     p_from_account_id, p_to_account_id, true);
@@ -105,6 +111,11 @@ declare
   v_id uuid;
   v_tx financial_transactions;
 begin
+  -- Same lock order as create_financial_transfer.
+  perform 1 from financial_accounts
+    where id in (select account_id from financial_transactions where id = any (p_transaction_ids))
+    order by id for update;
+
   foreach v_id in array p_transaction_ids loop
     update financial_transactions
       set deleted_at = null, archived = false

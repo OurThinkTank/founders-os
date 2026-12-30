@@ -16,6 +16,7 @@ import {
   getMemberAccess,
   isOwner,
   isLastOwner,
+  missingMemberNote,
   ownerPermissionError,
   writeAuditLog,
   type FinancialAccessLevel,
@@ -186,11 +187,12 @@ export const financialManagementTools: ToolMap = {
           financial_access: level,
           is_owner: callerIsOwner,
           note:
-            level === "none"
+            (await missingMemberNote(ctx)) ??
+            (level === "none"
               ? "You do not have access to any financial tools. Contact an owner to request access."
               : level === "read"
               ? "You can view financial data but cannot add, modify, or delete entries."
-              : "You have full financial access.",
+              : "You have full financial access."),
         };
       }
 

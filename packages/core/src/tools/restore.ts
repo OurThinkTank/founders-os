@@ -420,6 +420,15 @@ const UNIQUE_COLUMNS: Partial<Record<RestorableEntity, string>> = {
   financial_category: "name",
 };
 
+// How to free up a name, for the types whose name restore_item cannot change.
+const RENAME_ADVICE: Partial<Record<RestorableEntity, string>> = {
+  tag: "Rename that tag with rename_tag, then restore this one.",
+  playbook: "Change that playbook's slug with update_playbook, then restore this one.",
+  project: "Rename that project with update_project, then restore this one.",
+};
+
+const RENAMABLE: RestorableEntity[] = ["financial_account", "financial_category"];
+
 async function nameInUseMessage(
   supabase: SupabaseClient,
   companyId: string,
@@ -439,7 +448,8 @@ async function nameInUseMessage(
   if (error) throw new Error(`Failed to check for a name conflict: ${error.message}`);
   if (!data?.length) return null;
   const label = type.replace(/_/g, " ");
-  return `Another ${label} is now using this name. Rename that ${label} first, then restore this one.`;
+  const advice = RENAME_ADVICE[type] ?? "Restore this one under another name: call restore_item with new_name.";
+  return `Another ${label} is now using this ${column}. ${advice}`;
 }
 
 // Restores a project's tag, unless a live tag already has its slug.
@@ -496,7 +506,8 @@ async function restoreOne(
   supabase: SupabaseClient,
   companyId: string,
   entity_type: RestorableEntity,
-  entity_id: string
+  entity_id: string,
+  newName?: string
 ): Promise<RestoreOutcome> {
   const config = RESTORE_CONFIG[entity_type];
   const loaded = await loadEntityForAction(supabase, companyId, ctx.userId, entity_type, entity_id);
@@ -531,6 +542,12 @@ async function restoreOne(
   const beforeState: Record<string, unknown> = {};
   const afterState: Record<string, unknown> = {};
 
+  if (newName) {
+    updates.name = newName;
+    beforeState.name = entity.name;
+    afterState.name = newName;
+  }
+
   let note: string | undefined;
   if (isArchived) {
     let activeValue = config.activeValue;
@@ -544,6 +561,11 @@ async function restoreOne(
     afterState[config.archiveColumn] = activeValue;
   }
 
+  if (isSoftDeleted || newName) {
+    const nameInUse = await nameInUseMessage(supabase, companyId, entity_type, { ...entity, ...updates });
+    if (nameInUse) return { status: "name_in_use", entity_type, entity_id, label, message: nameInUse };
+  }
+
   if (isSoftDeleted) {
     updates.deleted_at = null;
     beforeState.deleted_at = entity.deleted_at;
@@ -551,9 +573,6 @@ async function restoreOne(
 
     const blocked = await trashedParentMessage(supabase, entity_type, entity);
     if (blocked) return { status: "parent_in_trash", entity_type, entity_id, label, message: blocked };
-
-    const nameInUse = await nameInUseMessage(supabase, companyId, entity_type, entity);
-    if (nameInUse) return { status: "name_in_use", entity_type, entity_id, label, message: nameInUse };
 
     // Children come back first: if one fails, the parent is still in the
     // trash and the restore can be tried again.
@@ -819,18 +838,29 @@ export const restoreTools: ToolMap = {
         .string()
         .uuid()
         .describe("UUID of the archived or soft-deleted entity."),
+      new_name: z
+        .string()
+        .trim()
+        .min(1)
+        .optional()
+        .describe("New name to restore it under. Only for a financial_account or financial_category whose old name is in use again."),
     }),
     handler: async (ctx: ToolContext, {
       entity_type,
       entity_id,
+      new_name,
     }: {
       entity_type: RestorableEntity;
       entity_id: string;
+      new_name?: string;
     }) => {
       const denied = await financialGate(ctx, "write", [entity_type]);
       if (denied) return denied;
+      if (new_name && !RENAMABLE.includes(entity_type)) {
+        throw new Error("new_name works only for a financial_account or financial_category. Nothing was restored.");
+      }
 
-      const out = await restoreOne(ctx, ctx.db, ctx.companyId, entity_type, entity_id);
+      const out = await restoreOne(ctx, ctx.db, ctx.companyId, entity_type, entity_id, new_name);
       if (out.status === "not_found") throw new Error(`${entity_type} not found`);
       if (out.status === "permission_denied") return { error: "permission_denied", message: out.message };
       if (out.status !== "restored") return { success: false, message: out.message };
@@ -842,7 +872,7 @@ export const restoreTools: ToolMap = {
         entity_id,
         entity_label: out.label,
         restored_from: out.restored_from,
-        message: `"${out.label}" has been restored from ${out.restored_from} state.${out.message ? ` ${out.message}` : ""}`,
+        message: `"${out.label}" has been restored from ${out.restored_from} state${new_name ? ` as "${new_name}"` : ""}.${out.message ? ` ${out.message}` : ""}`,
         data: out.data,
       };
     },

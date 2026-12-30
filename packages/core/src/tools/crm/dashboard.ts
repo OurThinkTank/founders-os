@@ -34,27 +34,28 @@ export const dashboardTools = {
       const today = getLocalDateStr(timezone);
       const windowEnd = getLocalDateStr(timezone, days);
 
-      // Helper: get task IDs linked to customers (for CRM-relevant task queries)
-      const customerLinkedTasksQuery = () =>
-        ctx.db
-          .from("task_links")
-          .select("task_id")
-          .eq("entity_type", "customer")
-          .eq("company_id", ctx.companyId);
+      // Tasks linked to a customer, with those links attached.
+      const customerTasks = () =>
+        visibleTasks(ctx, "*, task_links!inner(entity_type, entity_id)")
+          .eq("task_links.entity_type", "customer")
+          .eq("task_links.company_id", ctx.companyId)
+          .neq("status", "done")
+          .order("due_date", { ascending: true })
+          .limit(10);
 
       const [
         customersRes,
-        customerLinkedIdsRes,
         recentInteractionsRes,
         customersByTypeRes,
         allOpenTasksRes,
+        overdueRes,
+        upcomingRes,
       ] = await Promise.all([
         ctx.db
           .from("customers")
           .select("id", { count: "exact", head: true })
           .eq("company_id", ctx.companyId)
           .is("deleted_at", null),
-        customerLinkedTasksQuery(),
         // Inner-join customers and require a non-deleted parent so interactions
         // belonging to soft-deleted customers (including legacy orphans whose
         // cascade never ran) don't surface in recent activity.
@@ -78,46 +79,19 @@ export const dashboardTools = {
         visibleTasks(ctx, "due_date, title, status")
           .neq("status", "done")
           .order("due_date", { ascending: true }),
+        customerTasks().lt("due_date", today),
+        customerTasks().gte("due_date", today).lte("due_date", windowEnd),
       ]);
 
       requireOk(
         "the dashboard",
         customersRes,
-        customerLinkedIdsRes,
         recentInteractionsRes,
         customersByTypeRes,
-        allOpenTasksRes
+        allOpenTasksRes,
+        overdueRes,
+        upcomingRes
       );
-
-      // Get customer-linked task IDs
-      const linkedTaskIds = (customerLinkedIdsRes.data ?? []).map(
-        (r: { task_id: string }) => r.task_id
-      );
-
-      // Fetch overdue and upcoming tasks that are linked to customers.
-      const [overdueRes, upcomingRes] = await Promise.all([
-        linkedTaskIds.length > 0
-          ? visibleTasks(ctx, "*, task_links!inner(entity_type, entity_id)")
-              .in("id", linkedTaskIds)
-              .lt("due_date", today)
-              .not("due_date", "is", null)
-              .neq("status", "done")
-              .order("due_date", { ascending: true })
-              .limit(10)
-          : Promise.resolve({ data: [], error: null }),
-
-        linkedTaskIds.length > 0
-          ? visibleTasks(ctx, "*, task_links!inner(entity_type, entity_id)")
-              .in("id", linkedTaskIds)
-              .gte("due_date", today)
-              .lte("due_date", windowEnd)
-              .neq("status", "done")
-              .order("due_date", { ascending: true })
-              .limit(10)
-          : Promise.resolve({ data: [], error: null }),
-      ]);
-
-      requireOk("the dashboard", overdueRes, upcomingRes);
 
       // Build customer type/phase counts
       const typeCounts: Record<string, number> = {};

@@ -716,7 +716,15 @@ export const financialTools: ToolMap = {
         p_from_account_id: from_account_id,
         p_to_account_id: to_account_id,
       });
-      if (error) throw new Error(`Transfer failed, nothing was changed: ${error.message}`);
+      if (error) {
+        // Only an answer from the database, which has a code, proves nothing was saved.
+        throw new Error(
+          error.code
+            ? `Transfer failed, nothing was changed: ${error.message}`
+            : `No answer came back, so the transfer may have been saved: ${error.message}. ` +
+              "Check list_transactions before trying again, or the money could move twice."
+        );
+      }
       const { outflow, inflow } = data as { outflow: unknown; inflow: unknown };
 
       const outflowData = outflow as { id?: string } | null;

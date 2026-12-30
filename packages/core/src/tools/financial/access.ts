@@ -24,6 +24,7 @@
 // ============================================================
 
 import type { ToolContext } from "../../types/context.js";
+import { DEFAULT_USER_ID } from "../../utils/identity.js";
 
 // Re-export from the shared audit module for backward compatibility.
 // Tools that were already importing writeAuditLog from this file continue to work.
@@ -82,6 +83,27 @@ export async function getMemberAccess(
     : { is_owner: true, financial_access: "write" };
 }
 
+/**
+ * Explains why a user with no member record has no access, and how to get it.
+ * Returns null when the user has a record or the company has no owner yet.
+ */
+export async function missingMemberNote(ctx: ToolContext): Promise<string | null> {
+  if (ctx.isSoloMode || (await getMemberRecord(ctx, ctx.userId))) return null;
+  const { data, error } = await ctx.db
+    .from("company_members")
+    .select("user_id")
+    .eq("company_id", ctx.companyId)
+    .eq("is_owner", true);
+  if (error) throw new Error(`Failed to look up company owners: ${error.message}`);
+  if (!data?.length) return null;
+  const owners = data.map((m: { user_id: string }) => m.user_id).join(", ");
+  return (
+    `'${ctx.userId}' has no member record in this company, so it has no access. Owners on record: ${owners}. ` +
+    "An owner can add you with add_member, then use set_financial_access or set_member_owner. " +
+    "If you set up this company and no owner can help, see 'Members' in the Founders OS README for how to add yourself in Supabase."
+  );
+}
+
 /** Returns the calling user's financial access level. */
 export async function getFinancialAccess(
   ctx: ToolContext
@@ -99,11 +121,17 @@ export async function isOwner(ctx: ToolContext): Promise<boolean> {
 /**
  * Records the calling owner in company_members if they have no row yet. Call
  * it after an isOwner() check and before changing members, so the company
- * always has an owner on record. Skipped in solo mode, where the user id is
- * a placeholder that will change.
+ * always has an owner on record. Skipped in solo mode. With a company id but
+ * no user id set, it throws: the sample user name must not become the owner.
  */
 export async function ensureOwnerRecorded(ctx: ToolContext): Promise<void> {
   if (ctx.isSoloMode || (await getMemberRecord(ctx, ctx.userId))) return;
+  if (ctx.userId === DEFAULT_USER_ID) {
+    throw new Error(
+      `Set FOUNDERS_OS_USER_ID to your own user id and restart the server before managing members. ` +
+      `"${DEFAULT_USER_ID}" is the sample user name, and it would be recorded as the company's owner. Nothing was changed.`
+    );
+  }
   const { error } = await ctx.db.from("company_members").insert({
     company_id: ctx.companyId,
     user_id: ctx.userId,
@@ -139,8 +167,8 @@ export function financialPermissionError(required: "read" | "write") {
     error: "permission_denied",
     message:
       required === "write"
-        ? "You don't have permission to modify financial data. Ask an owner to grant you 'write' financial access."
-        : "You don't have permission to view financial data. Ask an owner to grant you 'read' or 'write' financial access.",
+        ? "You don't have permission to modify financial data. Ask an owner to grant you 'write' financial access. get_financial_access explains why."
+        : "You don't have permission to view financial data. Ask an owner to grant you 'read' or 'write' financial access. get_financial_access explains why.",
     required_access: required,
   };
 }
@@ -151,7 +179,7 @@ export function financialPermissionError(required: "read" | "write") {
 export function ownerPermissionError() {
   return {
     error: "permission_denied",
-    message: "Only company owners can manage financial access settings.",
+    message: "Only company owners can manage members and financial access. get_financial_access shows your own access.",
     required_role: "owner",
   };
 }

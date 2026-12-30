@@ -1,3 +1,5 @@
+import { lookup } from "node:dns/promises";
+import { BlockList, isIP } from "node:net";
 import { parseFeed } from "./parser.js";
 import type { ParsedFeed } from "./types.js";
 
@@ -6,6 +8,30 @@ import type { ParsedFeed } from "./types.js";
 // ────────────────────────────────────────
 // Stateless - no store dependency. Returns parsed feed data
 // for the cache layer or subscribe flow to use.
+
+// Loopback, private, link-local and other addresses that are not public.
+// IPv4 rules also cover the same address written as IPv6 (::ffff:a.b.c.d).
+const PRIVATE = new BlockList();
+for (const [address, prefix] of [
+  ["0.0.0.0", 8], ["10.0.0.0", 8], ["100.64.0.0", 10], ["127.0.0.0", 8],
+  ["169.254.0.0", 16], ["172.16.0.0", 12], ["192.168.0.0", 16],
+] as const) PRIVATE.addSubnet(address, prefix, "ipv4");
+for (const [address, prefix] of [["::", 127], ["fc00::", 7], ["fe80::", 10]] as const) {
+  PRIVATE.addSubnet(address, prefix, "ipv6");
+}
+
+function isPrivateAddress(address: string): boolean {
+  return PRIVATE.check(address, isIP(address) === 6 ? "ipv6" : "ipv4");
+}
+
+/** The host of a URL, without IPv6 brackets or trailing dots. */
+function hostOf(url: URL): string {
+  return url.hostname.toLowerCase().replace(/^\[|\]$|\.+$/g, "");
+}
+
+function privateAddressError(url: string): Error {
+  return new Error(`Feed URL "${url}" resolves to a private/reserved address and is not allowed.`);
+}
 
 /**
  * Validate a feed URL to prevent SSRF attacks.
@@ -26,36 +52,20 @@ export function validateFeedUrl(url: string): void {
     );
   }
 
-  const hostname = parsed.hostname.toLowerCase();
+  const host = hostOf(parsed);
+  const blocked = isIP(host)
+    ? isPrivateAddress(host)
+    : /^(.+\.)?localhost$/.test(host) || host === "metadata.google.internal";
+  if (blocked) throw privateAddressError(url);
+}
 
-  // Block RFC-1918, loopback, and private IPv6 ranges to prevent SSRF.
-  const blockedPatterns = [
-    /^localhost$/,
-    /^127\./,
-    /^10\./,
-    /^172\.(1[6-9]|2\d|3[01])\./,
-    /^192\.168\./,
-    /^0\./,
-    /^169\.254\./, // link-local / AWS metadata (IPv4)
-    /^metadata\.google\.internal$/,
-    // IPv6 loopback (bare and bracket forms)
-    /^::1$/,
-    /^\[::1\]$/,
-    // IPv4-mapped IPv6
-    /^\[::ffff:/i,
-    // IPv6 unique-local (fc00::/7)
-    /^\[f[cd][0-9a-f]{2}:/i,
-    // IPv6 link-local (fe80::/10)
-    /^\[fe[89ab][0-9a-f]:/i,
-  ];
-
-  for (const pattern of blockedPatterns) {
-    if (pattern.test(hostname)) {
-      throw new Error(
-        `Feed URL "${url}" resolves to a private/reserved address and is not allowed.`
-      );
-    }
-  }
+/** Rejects a public-looking name that points to a private address. */
+async function checkResolvedAddress(url: string): Promise<void> {
+  const host = hostOf(new URL(url));
+  if (isIP(host)) return;
+  // If the lookup fails, the fetch reports it.
+  const addresses = await lookup(host, { all: true }).catch(() => []);
+  if (addresses.some(({ address }) => isPrivateAddress(address))) throw privateAddressError(url);
 }
 
 const MAX_REDIRECTS = 5;
@@ -65,11 +75,13 @@ async function fetchPublic(url: string, init: RequestInit): Promise<Response> {
   let target = url;
   for (let i = 0; i <= MAX_REDIRECTS; i++) {
     validateFeedUrl(target);
+    await checkResolvedAddress(target);
     const response = await fetch(target, { ...init, redirect: "manual" });
     const location = response.headers.get("location");
     if (response.status < 300 || response.status >= 400 || !location) return response;
     await response.body?.cancel();
-    target = new URL(location, target).toString();
+    // Headers are read as Latin-1, but unescaped letters in them are UTF-8.
+    target = new URL(Buffer.from(location, "latin1").toString("utf8"), target).toString();
   }
   throw new Error(`Too many redirects fetching ${url}`);
 }

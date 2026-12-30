@@ -38,7 +38,10 @@ function termMatches(row: Row, term: string): boolean {
   const value = rest.join(".");
   if (op === "eq") return String(row[column]) === value;
   if (op === "neq") return String(row[column]) !== value;
-  if (op === "ilike") return String(row[column] ?? "").toLowerCase().includes(value.replace(/%/g, "").toLowerCase());
+  if (op === "ilike") {
+    const pattern = value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&").replace(/%/g, ".*").replace(/_/g, ".");
+    return new RegExp(`^${pattern}$`, "is").test(String(row[column] ?? ""));
+  }
   if (op === "is" && value === "null") return row[column] == null;
   throw new Error(`fake db: unsupported filter ${term}`);
 }
@@ -64,6 +67,9 @@ class FakeQuery {
     if (column.startsWith("tasks.")) {
       const field = column.slice("tasks.".length);
       this.embedFilters.push((r) => test(r[field]));
+    } else if (column.startsWith("task_links.")) {
+      const field = column.slice("task_links.".length);
+      this.filters.push((r) => (this.tables.task_links ?? []).some((l) => l.task_id === r.id && test(l[field])));
     } else if (!column.includes(".")) {
       this.filters.push((r) => test(valueOf(r, column)));
     }

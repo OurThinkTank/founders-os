@@ -181,6 +181,7 @@ export const customerTools = {
           .eq("entity_id", params.customer_id)
           .eq("company_id", ctx.companyId)
           .in("tasks.status", ["todo", "in_progress", "blocked"])
+          .is("tasks.archived_at", null)
           .is("tasks.deleted_at", null)
           .or(taskVisibilityFilter(ctx.userId), { referencedTable: "tasks" })
           .order("tasks(due_date)", { ascending: true }),

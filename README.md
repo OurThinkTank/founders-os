@@ -237,6 +237,14 @@ Org membership directory. Maps `FOUNDERS_OS_USER_ID` slugs to display names, mar
 
 The owner of `FOUNDERS_OS_COMPANY_ID` is the default holder of financial access; others get access via `set_financial_access`. Until a company has an owner on record, any user without a member record is treated as its owner. After that, a user without a member record has no financial access.
 
+If you set up the company and lost access this way, ask an owner to add you with `add_member` and `set_member_owner`. If no owner can, add yourself in the Supabase SQL Editor, using your own company id and user id:
+
+```sql
+insert into company_members (company_id, user_id, is_owner, financial_access)
+values ('your-company-id', 'your-user-id', true, 'write')
+on conflict (company_id, user_id) do update set is_owner = true, financial_access = 'write';
+```
+
 ---
 
 ## Audit and Restore (6 tools)
