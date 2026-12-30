@@ -5,7 +5,6 @@
 // never have to guess the day of the week.
 //
 // Three exports:
-//   getToday()      — timezone-aware "today" as YYYY-MM-DD
 //   enrichDates()   — recursively adds _display siblings to
 //                     every date string in a tool response
 //   checkDateDay()  — checksum: reject if a claimed day name
@@ -26,11 +25,23 @@ const detectedTz = Intl.DateTimeFormat().resolvedOptions().timeZone;
  *
  * Read via readEnv so a blank value falls through to auto-detection
  * rather than resolving to "", which every Intl call would reject as an
- * invalid time zone. MCPB install dialogs substitute "" for optional
+ * invalid time zone. A name Intl does not know is ignored the same way. MCPB install dialogs substitute "" for optional
  * fields the user left empty; see utils/env.ts.
  */
 function getTz(): string {
-  return readEnv("FOUNDERS_OS_TIMEZONE") ?? detectedTz ?? "UTC";
+  const configured = readEnv("FOUNDERS_OS_TIMEZONE");
+  if (configured && isKnownTimezone(configured)) return configured;
+  return detectedTz ?? "UTC";
+}
+
+/** Whether Intl accepts this timezone name. A misspelled one makes it throw. */
+function isKnownTimezone(tz: string): boolean {
+  try {
+    new Intl.DateTimeFormat("en-US", { timeZone: tz });
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 // ── getLocalTimezone ────────────────────────────────────────
@@ -80,16 +91,7 @@ export function getTimeOfDay(timezone?: string): "morning" | "afternoon" | "even
   return "night";
 }
 
-// ── getToday / getLocalDateStr ──────────────────────────────
-
-/**
- * Return the current date as YYYY-MM-DD in the configured timezone.
- * Replaces `new Date().toISOString().split("T")[0]` which uses UTC.
- */
-export function getToday(): string {
-  // en-CA locale gives YYYY-MM-DD format natively
-  return new Date().toLocaleDateString("en-CA", { timeZone: getTz() });
-}
+// ── getLocalDateStr ──────────────────────────────
 
 /**
  * Return a YYYY-MM-DD date string in a given timezone.
@@ -109,6 +111,15 @@ export function getLocalDateStr(timezone?: string, offsetDays?: number): string 
     // Invalid timezone string - fall back to UTC silently
     return d.toISOString().split("T")[0];
   }
+}
+
+/**
+ * Upper bound for an "on or before" filter on a timestamp column. A date
+ * without a time means the end of that day (UTC, as stored); anything else
+ * is returned unchanged.
+ */
+export function endOfDateFilter(date: string): string {
+  return DATE_ONLY_RE.test(date) ? `${date}T23:59:59.999Z` : date;
 }
 
 // ── Date formatting ─────────────────────────────────────────

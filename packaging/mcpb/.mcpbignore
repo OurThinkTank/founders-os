@@ -17,6 +17,8 @@
 # all require the license text to travel with the code. Stripping them to
 # save a few hundred kilobytes would put the artifact out of compliance.
 **/*.md
+# The demos are .md files that list_demos reads at runtime, so keep them.
+!node_modules/@ourthinktank/founders-os/dist/demos/*.md
 **/*.markdown
 **/CHANGELOG*
 **/*.ts

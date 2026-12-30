@@ -97,6 +97,7 @@ export const itemTools: ToolMap = {
         has_full_content: boolean;
       }[] = [];
 
+      const failedFeeds: string[] = [];
       const chunks = chunkArray(feeds, 5);
       for (const chunk of chunks) {
         const results = await Promise.allSettled(
@@ -117,11 +118,10 @@ export const itemTools: ToolMap = {
           })
         );
 
-        for (const result of results) {
-          if (result.status === "fulfilled") {
-            allItems.push(...result.value);
-          }
-        }
+        results.forEach((result, i) => {
+          if (result.status === "fulfilled") allItems.push(...result.value);
+          else failedFeeds.push(chunk[i].title);
+        });
       }
 
       // Sort by published_at descending
@@ -137,6 +137,7 @@ export const itemTools: ToolMap = {
         items: sliced,
         total: allItems.length,
         showing: sliced.length,
+        ...(failedFeeds.length > 0 ? { failed_feeds: failedFeeds } : {}),
         hint:
           "To read full content, use read_feed_item with the feed_url and item index number. " +
           "Items marked has_full_content=true have full article text available.",

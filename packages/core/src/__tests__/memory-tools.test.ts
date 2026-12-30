@@ -869,17 +869,19 @@ vi.mock("../supabase.js", () => ({
           }),
         };
       },
-      // SELECT chain: supports .select().eq().or().single() used by memory_forget fetch
+      // SELECT chain: supports .select().eq().eq().or().single() used by memory_forget fetch
       select: (_cols: string) => ({
         eq: (_col: string, _val: string) => ({
-          or: (_filter: string) => ({
-            single: () =>
-              Promise.resolve({ data: mockDb.selectData, error: mockDb.selectError }),
+          eq: (_col2: string, _val2: string) => ({
+            or: (_filter: string) => ({
+              single: () =>
+                Promise.resolve({ data: mockDb.selectData, error: mockDb.selectError }),
+            }),
           }),
         }),
       }),
-      // DELETE chain: supports both .delete().eq().or() (confirm path)
-      // and .delete().eq().eq() (personal memory path)
+      // DELETE chain: supports both .delete().eq().eq().or() (confirm path)
+      // and .delete().eq().eq().eq() (personal memory path)
       delete: () => {
         const leaf = Promise.resolve({ error: mockDb.deleteError });
         const inner = {
@@ -887,10 +889,12 @@ vi.mock("../supabase.js", () => ({
           eq: (_col2: string, _val2: string) => leaf,
         };
         return {
-          eq: (_col: string, _val: string) => inner,
+          eq: (_col: string, _val: string) => ({
+            eq: (_col1: string, _val1: string) => inner,
+          }),
         };
       },
-      // UPDATE chain: supports .update().eq().or().select().single()
+      // UPDATE chain: supports .update().eq().eq().or().select().single()
       update: (_obj: Record<string, unknown>) => {
         const leaf = {
           select: (_cols: string) => ({
@@ -900,7 +904,9 @@ vi.mock("../supabase.js", () => ({
         };
         return {
           eq: (_col: string, _val: string) => ({
-            or: (_filter: string) => leaf,
+            eq: (_col2: string, _val2: string) => ({
+              or: (_filter: string) => leaf,
+            }),
           }),
         };
       },

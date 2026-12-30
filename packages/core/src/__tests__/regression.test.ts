@@ -134,13 +134,6 @@ describe("BUG-01 get_entity_card — must query financial_transactions not trans
 // ── NEW-01: get_task_summary must use timezone-aware date helpers ─────────────
 
 describe("NEW-01 get_task_summary — must use getLocalDateStr(timezone)", () => {
-  it("tasks/index.ts get_task_summary must not use bare getToday() for today", () => {
-    const source = readSource("tasks/index.ts");
-    const handlerStart = source.indexOf("get_task_summary:");
-    const handlerBody = source.slice(handlerStart, handlerStart + 2000);
-    expect(handlerBody).not.toContain("getToday()");
-  });
-
   it("tasks/index.ts get_task_summary must not call getLocalDateStr(undefined, ...)", () => {
     const source = readSource("tasks/index.ts");
     const handlerStart = source.indexOf("get_task_summary:");
@@ -583,22 +576,6 @@ describe("BUG-06b get_pl_report — customer_id must be validated against compan
   // through the next tool key to avoid catching unrelated handlers.
   const handlerEnd = source.indexOf("remove_transaction:", handlerStart);
   const handlerBody = source.slice(handlerStart, handlerEnd);
-
-  it("customer_id validation block must filter by company_id and deleted_at", () => {
-    // Find the customers fetch (only used for validation in this handler).
-    const validationBlock = handlerBody.match(
-      /from\("customers"\)[\s\S]{0,300}?\.single\(\)/
-    );
-    expect(validationBlock).not.toBeNull();
-    expect(validationBlock![0]).toContain('eq("id", customer_id)');
-    // After 2026-05-28 ToolContext refactor the literal is `ctx.companyId`;
-    // legacy form `companyId` accepted for files still on the old pattern.
-    expect(
-      validationBlock![0].includes('eq("company_id", companyId)') ||
-        validationBlock![0].includes('eq("company_id", ctx.companyId)')
-    ).toBe(true);
-    expect(validationBlock![0]).toContain('is("deleted_at", null)');
-  });
 
   it("by-customer view query must scope by company_id", () => {
     const viewBlock = handlerBody.match(

@@ -154,6 +154,14 @@ mkdir -p "$REPO_ROOT/build"
 npx --yes @anthropic-ai/mcpb validate "$OUT/manifest.json"
 npx --yes @anthropic-ai/mcpb pack "$OUT" "$ARTIFACT"
 
+# list_demos reads these at runtime, and .mcpbignore drops other .md files.
+DEMOS_EXPECTED="$(find "$OUT/node_modules/$PKG/dist/demos" -name '*.md' | wc -l | tr -d ' ')"
+DEMOS_PACKED="$(unzip -Z1 "$ARTIFACT" | grep -c '/dist/demos/.*\.md$' || true)"
+if [ "$DEMOS_EXPECTED" -eq 0 ] || [ "$DEMOS_PACKED" -ne "$DEMOS_EXPECTED" ]; then
+  echo "ERROR: the bundle has $DEMOS_PACKED of $DEMOS_EXPECTED demo files. Check .mcpbignore." >&2
+  exit 1
+fi
+
 # ── 7. Report ───────────────────────────────────────────────
 # Bundles ship UNSIGNED (runbook P8). Claude Desktop logs "Installing
 # unsigned extension" and proceeds; a self-signed certificate produces

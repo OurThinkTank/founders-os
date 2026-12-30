@@ -12,7 +12,6 @@ import { z } from "zod";
 // string args get rejected. Using a union tells JSON Schema to accept
 // both, then .transform(Number) coerces to number for our handlers.
 
-const optNumId = z.union([z.number(), z.string()]).transform(Number).optional();
 const optPosNum = z.union([z.number(), z.string()]).transform(Number).optional();
 
 // ── Tool Input Schemas ──────────────────────────────────────
@@ -42,7 +41,7 @@ export const ListFeedsInput = z.object({
 });
 
 export const PinFeedInput = z.object({
-  feed_id: z.string().uuid().describe("UUID of the feed to pin/unpin"),
+  feed_id: z.string().uuid().describe("UUID of the feed"),
 });
 
 export const GetFeedItemsInput = z.object({

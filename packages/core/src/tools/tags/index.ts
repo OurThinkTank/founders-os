@@ -14,16 +14,10 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 import { registerToolMap, type ToolMap } from "../register.js";
 import { conflict } from "../conflict.js";
-import { writeAuditLog } from "../audit.js";
 import { handleRemove, removeResolutionParams, type RemoveMode, type RemoveResolution } from "../remove.js";
 import type { Render } from "../../types/render.js";
 import type { ToolContext } from "../../types/context.js";
 import { ADDITIVE, DESTRUCTIVE, EDIT, READ_ONLY } from "../annotations.js";
-
-// Note: writeAuditLog still reads env vars; deferred to the audit-pass
-// workstream. The tool-context lint only forbids createServiceClient /
-// getCompanyId / getUserId directly inside handler bodies and helper
-// files; indirect helpers like writeAuditLog are fine.
 
 /** Convert a tag name to its canonical slug form. */
 export function toSlug(name: string): string {
@@ -53,6 +47,15 @@ export interface TagWarning {
 export interface ValidateTagsResult {
   warnings: TagWarning[];
   auto_registered: string[];
+}
+
+/** Adds the advice from validateTags to a tool's result, when there is any. */
+export function withTagAdvice(result: Record<string, unknown>, tags: ValidateTagsResult): Record<string, unknown> {
+  return {
+    ...result,
+    ...(tags.warnings.length > 0 && { tag_warnings: tags.warnings }),
+    ...(tags.auto_registered.length > 0 && { tags_auto_registered: tags.auto_registered }),
+  };
 }
 
 // Small lexicon of words that typically indicate state (! prefix)
@@ -467,8 +470,8 @@ export const tagTools: ToolMap = {
     annotations: EDIT,
     description:
       "Rename a registered tag. Updates the display name and slug. " +
-      "If the tag is in use and propagate is not explicitly set, a `conflict` response " +
-      "is returned asking whether to propagate the rename. Set propagate=true or propagate=false " +
+      "If the tag is in use and cascade is not explicitly set, a `conflict` response " +
+      "is returned asking whether to rename it everywhere. Set cascade=true or cascade=false " +
       "to skip the conflict.",
     parameters: z.object({
       tag_id: z.string().uuid().describe("Tag registry UUID."),
@@ -507,6 +510,7 @@ export const tagTools: ToolMap = {
         .from("tag_registry")
         .select("name, slug")
         .eq("id", tag_id)
+        .eq("company_id", companyId)
         .is("deleted_at", null)
         .single();
 
@@ -528,6 +532,7 @@ export const tagTools: ToolMap = {
           supabase
             .from("customers")
             .select("id", { count: "exact", head: true })
+            .eq("company_id", companyId)
             .contains("tags", [oldName])
             .is("deleted_at", null),
           supabase
@@ -733,11 +738,11 @@ export const tagTools: ToolMap = {
     title: "Remove Tag",
     annotations: DESTRUCTIVE,
     description:
-      "Remove a tag by archiving (hides from active views, recoverable) or permanently deleting. " +
+      "Remove a tag by archiving (hides from active views, recoverable) or deleting (recoverable for 30 days). " +
       "On first call, returns a `conflict` with ARCHIVE / DELETE / CANCEL options. " +
-      "Pass mode after the user decides. If the tag is owned by a project, the tool suggests " +
-      "removing the project instead. On delete, pass clean_items=true to also strip the tag " +
-      "from all tasks and customers that use it.",
+      "Pass `resolution` after the user decides. If the tag is owned by a project, the tool suggests " +
+      "removing the project instead. On delete, pass cascade=true to also strip the tag " +
+      "from all tasks, customers, and financial records that use it.",
     parameters: z.object({
       tag_id: z.string().uuid().describe("Tag registry UUID to remove."),
       ...removeResolutionParams,
@@ -770,6 +775,7 @@ export const tagTools: ToolMap = {
         .from("tag_registry")
         .select("name, slug, scope, created_by, company_id")
         .eq("id", tag_id)
+        .eq("company_id", companyId)
         .is("deleted_at", null)
         .single();
 
@@ -817,6 +823,7 @@ export const tagTools: ToolMap = {
         supabase
           .from("customers")
           .select("id", { count: "exact", head: true })
+          .eq("company_id", companyId)
           .contains("tags", [tag.name])
           .is("deleted_at", null),
         supabase

@@ -4,9 +4,9 @@ import type { ParsedFeed, ParsedFeedItem } from "./types.js";
 // Zero-dependency feed parser
 // ────────────────────────────────────────
 // Supports RSS 2.0, Atom, RDF/RSS 1.0, and JSON Feed.
-// Uses regex-based XML extraction.
+// Finds XML elements by plain text search, so a broken feed cannot stall it.
 
-export function parseFeed(raw: string, feedUrl: string): ParsedFeed {
+export function parseFeed(raw: string): ParsedFeed {
   const trimmed = raw.trim();
 
   // JSON Feed — starts with {
@@ -14,21 +14,23 @@ export function parseFeed(raw: string, feedUrl: string): ParsedFeed {
     return parseJsonFeed(trimmed);
   }
 
+  const xml = escapeCdata(trimmed);
+
   // Detect Atom vs RSS
-  if (trimmed.includes("<feed") && trimmed.includes('xmlns="http://www.w3.org/2005/Atom"')) {
-    return parseAtom(trimmed, feedUrl);
+  if (xml.includes("<feed") && xml.includes('xmlns="http://www.w3.org/2005/Atom"')) {
+    return parseAtom(xml);
   }
 
-  if (trimmed.includes("<rss") || trimmed.includes("<channel>")) {
-    return parseRss2(trimmed);
+  if (xml.includes("<rss") || xml.includes("<channel>")) {
+    return parseRss2(xml);
   }
 
-  if (trimmed.includes("rdf:RDF") || trimmed.includes("<rdf:")) {
-    return parseRdf(trimmed);
+  if (xml.includes("rdf:RDF") || xml.includes("<rdf:")) {
+    return parseRdf(xml);
   }
 
   // Fallback: try RSS2 parsing
-  return parseRss2(trimmed);
+  return parseRss2(xml);
 }
 
 // ── RSS 2.0 ─────────────────────────────────────────────────────────
@@ -47,12 +49,9 @@ function parseRss2(xml: string): ParsedFeed {
       title: extractTagText(itemXml, "title") || "Untitled",
       link: extractTagText(itemXml, "link"),
       content:
-        extractCDATA(itemXml, "content:encoded") ||
         extractTagText(itemXml, "content:encoded") ||
-        extractCDATA(itemXml, "description") ||
         extractTagText(itemXml, "description"),
       summary:
-        extractCDATA(itemXml, "description") ||
         extractTagText(itemXml, "description"),
       author:
         extractTagText(itemXml, "dc:creator") ||
@@ -72,7 +71,7 @@ function parseRss2(xml: string): ParsedFeed {
 
 // ── Atom ────────────────────────────────────────────────────────────
 
-function parseAtom(xml: string, feedUrl: string): ParsedFeed {
+function parseAtom(xml: string): ParsedFeed {
   const entries = extractAllTags(xml, "entry").map((entryXml): ParsedFeedItem => {
     return {
       guid:
@@ -83,12 +82,9 @@ function parseAtom(xml: string, feedUrl: string): ParsedFeed {
       title: extractTagText(entryXml, "title") || "Untitled",
       link: extractAtomLink(entryXml, "alternate") || extractAtomLink(entryXml),
       content:
-        extractCDATA(entryXml, "content") ||
         extractTagText(entryXml, "content") ||
-        extractCDATA(entryXml, "summary") ||
         extractTagText(entryXml, "summary"),
       summary:
-        extractCDATA(entryXml, "summary") ||
         extractTagText(entryXml, "summary"),
       author: extractTagText(extractTag(entryXml, "author") ?? "", "name"),
       published_at: parseDate(
@@ -113,14 +109,13 @@ function parseRdf(xml: string): ParsedFeed {
   const channel = extractTag(xml, "channel") ?? "";
   const items = extractAllTags(xml, "item").map((itemXml): ParsedFeedItem => ({
     guid:
-      extractAttr(itemXml, "item", "rdf:about") ||
       extractTagText(itemXml, "link") ||
       extractTagText(itemXml, "title") ||
       "",
     title: extractTagText(itemXml, "title") || "Untitled",
     link: extractTagText(itemXml, "link"),
     content:
-      extractCDATA(itemXml, "content:encoded") ||
+      extractTagText(itemXml, "content:encoded") ||
       extractTagText(itemXml, "description"),
     summary: extractTagText(itemXml, "description"),
     author: extractTagText(itemXml, "dc:creator"),
@@ -160,56 +155,78 @@ function parseJsonFeed(raw: string): ParsedFeed {
   };
 }
 
-// ── XML Helpers (regex-based) ───────────────────────────────────────
+// ── XML Helpers ─────────────────────────────────────────────────────
 
-function extractTag(xml: string, tag: string): string | undefined {
-  const regex = new RegExp(
-    `<${escapeRegex(tag)}(\\s[^>]*)?>([\\s\\S]*?)</${escapeRegex(tag)}>`,
-    "i"
-  );
-  const match = xml.match(regex);
-  return match ? match[2] : undefined;
-}
-
-function extractAllTags(xml: string, tag: string): string[] {
-  const regex = new RegExp(
-    `<${escapeRegex(tag)}(\\s[^>]*)?>([\\s\\S]*?)</${escapeRegex(tag)}>`,
-    "gi"
-  );
+/** Contents of each `<tag>` element, in order, up to `max` of them. */
+function extractAllTags(xml: string, tag: string, max = Infinity): string[] {
+  const open = new RegExp(`<${escapeRegex(tag)}(?=[\\s>])`, "gi");
+  const close = new RegExp(`</${escapeRegex(tag)}>`, "gi");
   const results: string[] = [];
-  let match: RegExpExecArray | null;
-  while ((match = regex.exec(xml)) !== null) {
-    results.push(match[2]);
+  while (results.length < max && open.exec(xml)) {
+    const start = xml.indexOf(">", open.lastIndex) + 1;
+    if (start === 0) break;
+    open.lastIndex = start;
+    if (xml[start - 2] === "/") continue; // <tag />
+    close.lastIndex = start;
+    const end = close.exec(xml);
+    // With no closing tag left, no later element can be complete either.
+    if (!end) break;
+    results.push(xml.slice(start, end.index));
+    open.lastIndex = close.lastIndex;
   }
   return results;
 }
 
-function extractTagText(xml: string, tag: string): string | undefined {
-  const inner = extractTag(xml, tag);
-  if (!inner) return undefined;
-  const cdata = inner.match(/^\s*<!\[CDATA\[([\s\S]*?)\]\]>\s*$/);
-  if (cdata) return cdata[1].trim();
-  return inner.replace(/<[^>]+>/g, "").trim() || undefined;
+function extractTag(xml: string, tag: string): string | undefined {
+  return extractAllTags(xml, tag, 1)[0];
 }
 
-function extractCDATA(xml: string, tag: string): string | undefined {
-  const regex = new RegExp(
-    `<${escapeRegex(tag)}[^>]*>\\s*<!\\[CDATA\\[([\\s\\S]*?)\\]\\]>\\s*</${escapeRegex(tag)}>`,
-    "i"
-  );
-  const match = xml.match(regex);
-  return match ? match[1].trim() : undefined;
+function extractTagText(xml: string, tag: string): string | undefined {
+  return toText(extractTag(xml, tag) ?? "") || undefined;
+}
+
+const CDATA_START = "<![CDATA[";
+const CDATA_END = "]]>";
+
+/**
+ * Rewrites CDATA sections as escaped text, which means the same in XML. Tags
+ * inside them can then not be mistaken for the feed's own.
+ */
+function escapeCdata(xml: string): string {
+  let out = "";
+  let pos = 0;
+  for (;;) {
+    const start = xml.indexOf(CDATA_START, pos);
+    const end = start < 0 ? -1 : xml.indexOf(CDATA_END, start);
+    if (end < 0) return out + xml.slice(pos);
+    const text = xml.slice(start + CDATA_START.length, end);
+    out += xml.slice(pos, start) + text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+    pos = end + CDATA_END.length;
+  }
+}
+
+/** Drops tags and decodes XML codes. */
+function toText(xml: string): string {
+  return decodeXml(xml.replace(/<[^<>]+>/g, "")).trim();
+}
+
+const XML_CODES: Record<string, string> = { amp: "&", lt: "<", gt: ">", quot: '"', apos: "'" };
+
+/** Decodes the codes XML defines, once: `&amp;lt;` becomes `&lt;`. */
+function decodeXml(text: string): string {
+  return text.replace(/&(?:#(\d{1,7})|#x([\da-f]{1,6})|(amp|lt|gt|quot|apos));/gi, (code, dec, hex, name) => {
+    if (name) return XML_CODES[name.toLowerCase()];
+    const point = dec ? parseInt(dec, 10) : parseInt(hex, 16);
+    const valid = point > 0 && point <= 0x10ffff && !(point >= 0xd800 && point <= 0xdfff);
+    return valid ? String.fromCodePoint(point) : code;
+  });
 }
 
 function extractAtomLink(xml: string, rel?: string): string | undefined {
-  const linkRegex = /<link\s([^>]*?)(?:\/>|><\/link>)/gi;
-  let match: RegExpExecArray | null;
   let fallback: string | undefined;
-
-  while ((match = linkRegex.exec(xml)) !== null) {
-    const attrs = match[1];
-    const href = extractAttrFromString(attrs, "href");
-    const linkRel = extractAttrFromString(attrs, "rel");
+  for (const [, attrs] of xml.matchAll(/<link\s([^<>]*)>/gi)) {
+    const href = extractAttr(attrs, "href");
+    const linkRel = extractAttr(attrs, "rel");
 
     if (rel && linkRel === rel && href) return href;
     if (!rel && !linkRel && href) return href;
@@ -218,22 +235,15 @@ function extractAtomLink(xml: string, rel?: string): string | undefined {
   return fallback;
 }
 
-function extractAttr(xml: string, tag: string, attr: string): string | undefined {
-  const regex = new RegExp(`<${escapeRegex(tag)}\\s([^>]*?)>`, "i");
-  const match = xml.match(regex);
-  if (!match) return undefined;
-  return extractAttrFromString(match[1], attr);
-}
-
-function extractAttrFromString(attrs: string, name: string): string | undefined {
+function extractAttr(attrs: string, name: string): string | undefined {
   const regex = new RegExp(`${escapeRegex(name)}\\s*=\\s*["']([^"']*)["']`, "i");
   const match = attrs.match(regex);
-  return match ? match[1] : undefined;
+  return match ? decodeXml(match[1]) : undefined;
 }
 
 function extractChannelLink(channel: string): string | undefined {
   const match = channel.match(/<link>([^<]+)<\/link>/i);
-  return match ? match[1].trim() : undefined;
+  return match ? decodeXml(match[1]).trim() : undefined;
 }
 
 function extractJsonAuthor(item: Record<string, unknown>): string | undefined {

@@ -67,18 +67,6 @@ export function getCachedItemByIndex(
 }
 
 /**
- * Get a single item by guid from a cached feed.
- */
-export function getCachedItemByGuid(
-  url: string,
-  guid: string
-): CachedItem | undefined {
-  const cached = feedCache.get(url);
-  if (!cached) return undefined;
-  return cached.items.find((item) => item.guid === guid);
-}
-
-/**
  * Invalidate the cache for a specific URL, forcing a fresh fetch next time.
  */
 export function invalidateCache(url: string): void {

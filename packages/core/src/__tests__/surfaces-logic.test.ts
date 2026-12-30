@@ -1,529 +1,260 @@
 // ============================================================
-// Tests for surfaces tool logic: get_weekly_retro week boundary
-// calculation, get_session_start MTD logic, get_stuck_list
-// days_stale deduplication, and RSS signal parsing.
-// No real DB required. Pure logic tests.
+// Tests for the overview and checkpoint tools, run against an
+// in-memory database
 // ============================================================
-import { describe, it, expect, vi } from "vitest";
-// These three describes exercise the SHIPPING helpers rather than local copies.
-// The rest of this file still mirrors its logic inline; converting those is a
-// separate pass. Anything imported here is covered for real.
+import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
+import type { Row } from "./helpers/fake-db.js";
+import { base, makeCtx, seedTables, task } from "./helpers/setup.js";
 import {
   DEFAULT_HANDOFF_FOLDER,
   handoffDocHint,
   extractHandoffDoc,
   deriveHandoffFolder,
   nextHandoffSeq,
-} from "../tools/surfaces/index.js";
+} from "../tools/surfaces/checkpoints.js";
+import { surfaceTools } from "../tools/surfaces/index.js";
 
-// ── get_weekly_retro: Monday boundary calculation ────────────────────────────
-// Mirrors the week-boundary logic in surfaces/index.ts get_weekly_retro handler.
+let tables: Record<string, Row[]>;
+let ctx: any;
+const run = (name: string, params: Row = {}): Promise<any> => surfaceTools[name].handler(ctx, { timezone: "UTC", ...params });
+const setNow = (iso: string) => vi.setSystemTime(new Date(iso));
 
-describe("get_weekly_retro — week boundary calculation", () => {
-  /**
-   * Replicate the handler logic:
-   *   dayOfWeek = now.getDay()   (0=Sun, 1=Mon … 6=Sat)
-   *   mondayOffset = dayOfWeek === 0 ? -6 : 1 - dayOfWeek
-   */
-  const getWeekBounds = (now: Date, weekOffset = 0) => {
-    const dayOfWeek = now.getDay();
-    const mondayOffset = dayOfWeek === 0 ? -6 : 1 - dayOfWeek;
-    const thisMonday = new Date(now);
-    thisMonday.setDate(now.getDate() + mondayOffset);
-    thisMonday.setHours(0, 0, 0, 0);
-
-    const weekStart = new Date(thisMonday);
-    weekStart.setDate(thisMonday.getDate() - weekOffset * 7);
-    const weekEnd = new Date(weekStart);
-    weekEnd.setDate(weekStart.getDate() + 7);
-
-    return { weekStart, weekEnd };
-  };
-
-  it("TC-SUR01: on a Wednesday, week starts on the preceding Monday", () => {
-    // 2025-03-12 is a Wednesday
-    const now = new Date("2025-03-12T10:00:00Z");
-    const { weekStart } = getWeekBounds(now);
-    expect(weekStart.toISOString().split("T")[0]).toBe("2025-03-10"); // Monday
-  });
-
-  it("TC-SUR02: on a Monday, week starts on that same Monday", () => {
-    // 2025-03-10 is a Monday
-    const now = new Date("2025-03-10T09:00:00Z");
-    const { weekStart } = getWeekBounds(now);
-    expect(weekStart.toISOString().split("T")[0]).toBe("2025-03-10");
-  });
-
-  it("TC-SUR03: on a Sunday, week starts on the preceding Monday (6 days back)", () => {
-    // 2025-03-16 is a Sunday
-    const now = new Date("2025-03-16T15:00:00Z");
-    const { weekStart } = getWeekBounds(now);
-    expect(weekStart.toISOString().split("T")[0]).toBe("2025-03-10");
-  });
-
-  it("TC-SUR04: weekOffset=1 moves the window back by exactly 7 days", () => {
-    // On 2025-03-12 (Wed), current week starts 2025-03-10
-    // Previous week (offset=1) should start 2025-03-03
-    const now = new Date("2025-03-12T10:00:00Z");
-    const { weekStart } = getWeekBounds(now, 1);
-    expect(weekStart.toISOString().split("T")[0]).toBe("2025-03-03");
-  });
-
-  it("TC-SUR05: weekEnd is exactly 7 days after weekStart", () => {
-    const now = new Date("2025-03-12T10:00:00Z");
-    const { weekStart, weekEnd } = getWeekBounds(now);
-    const diffMs = weekEnd.getTime() - weekStart.getTime();
-    expect(diffMs).toBe(7 * 86_400_000);
-  });
-
-  it("TC-SUR06: week label uses ISO date strings sliced at T", () => {
-    const now = new Date("2025-03-12T10:00:00Z");
-    const { weekStart, weekEnd } = getWeekBounds(now);
-    // weekLabel in handler: weekStart.toISOString().split("T")[0] + " to " + new Date(weekEnd - 86400000).split("T")[0]
-    const label =
-      weekStart.toISOString().split("T")[0] +
-      " to " +
-      new Date(weekEnd.getTime() - 86_400_000).toISOString().split("T")[0];
-    expect(label).toBe("2025-03-10 to 2025-03-16");
-  });
+beforeEach(() => {
+  vi.useFakeTimers({ toFake: ["Date"] });
+  setNow("2026-07-10T21:00:00Z");
+  tables = seedTables();
+  ctx = makeCtx(tables);
 });
+afterEach(() => { vi.useRealTimers(); });
 
-// ── get_session_start: MTD date calculation ──────────────────────────────────
+describe("get_weekly_retro", () => {
+  const done = (id: string, completed_at: string, fields: Row = {}) => task(id, { status: "done", completed_at, ...fields });
 
-describe("get_session_start — MTD start date", () => {
-  // Mirrors: const monthStart = today.slice(0, 7) + "-01";
-  const getMtdStart = (today: string) => today.slice(0, 7) + "-01";
-
-  it("TC-SUR07: MTD start is the first of the current month", () => {
-    expect(getMtdStart("2025-03-15")).toBe("2025-03-01");
+  it.each([
+    ["2025-03-12T10:00:00Z", 0, "2025-03-10 to 2025-03-16"], // Wednesday
+    ["2025-03-10T09:00:00Z", 0, "2025-03-10 to 2025-03-16"], // Monday
+    ["2025-03-16T15:00:00Z", 0, "2025-03-10 to 2025-03-16"], // Sunday
+    ["2025-03-12T10:00:00Z", 1, "2025-03-03 to 2025-03-09"],
+    ["2026-01-01T10:00:00Z", 0, "2025-12-29 to 2026-01-04"],
+  ])("on %s, %i weeks back, covers %s", async (now, week_offset, week) => {
+    setNow(now);
+    expect((await run("get_weekly_retro", { week_offset })).week).toBe(week);
   });
 
-  it("TC-SUR08: MTD start is correct on the last day of a month", () => {
-    expect(getMtdStart("2025-01-31")).toBe("2025-01-01");
-  });
-
-  it("TC-SUR09: MTD start for December produces the correct year-month", () => {
-    expect(getMtdStart("2025-12-05")).toBe("2025-12-01");
-  });
-
-  it("TC-SUR10: MTD start is always a YYYY-MM-01 pattern", () => {
-    const date = "2026-07-22";
-    const mtd = getMtdStart(date);
-    expect(mtd).toMatch(/^\d{4}-\d{2}-01$/);
-  });
-});
-
-// ── get_stuck_list: deduplication logic ─────────────────────────────────────
-
-describe("get_stuck_list — deduplication across categories", () => {
-  // Mirrors the seen set used in the handler to avoid double-counting
-  const dedup = (
-    items: Array<{ id: string; category: string }>
-  ): Array<{ id: string; category: string }> => {
-    const seen = new Set<string>();
-    const result: Array<{ id: string; category: string }> = [];
-    for (const item of items) {
-      if (seen.has(item.id)) continue;
-      seen.add(item.id);
-      result.push(item);
-    }
-    return result;
-  };
-
-  it("TC-SUR11: a task appearing in both blocked and overdue lists is deduplicated", () => {
-    const combined = [
-      { id: "task-1", category: "blocked" },
-      { id: "task-2", category: "overdue" },
-      { id: "task-1", category: "overdue" }, // duplicate
+  it("counts Monday 00:00 up to the next Monday", async () => {
+    tables.tasks = [
+      done("sunday-before", "2026-07-05T23:59:59Z"), done("monday", "2026-07-06T00:00:00Z"),
+      done("sunday", "2026-07-12T23:59:59Z"), done("next-monday", "2026-07-13T00:00:00Z"), task("open"),
     ];
-    const result = dedup(combined);
-    expect(result).toHaveLength(2);
-    // The first occurrence (blocked) is kept, overdue duplicate dropped
-    expect(result[0].category).toBe("blocked");
+    const result = await run("get_weekly_retro");
+    expect(result.groups.ungrouped.tasks.map((t: Row) => t.title)).toEqual(["monday", "sunday"]);
+    expect(result.total_completed).toBe(2);
   });
 
-  it("TC-SUR12: no duplicates in input → all items preserved", () => {
-    const items = [
-      { id: "a", category: "stale" },
-      { id: "b", category: "blocked" },
-      { id: "c", category: "overdue" },
+  it("writes a LinkedIn draft grouped by first tag, without the private notes", async () => {
+    tables.tasks = [done("Ship v1", "2026-07-07T10:00:00Z", { tags: ["#app", "x"] }), done("Fix thing", "2026-07-08T10:00:00Z")];
+    tables.task_notes = [{ task_id: "Ship v1", note: "Took 3 tries", created_at: "2026-07-07" }];
+    const result = await run("get_weekly_retro", { format: "linkedin" });
+    expect(result.linkedin_draft).toBe(
+      "This week in the build:\n\n#app\n- Ship v1\n\nGeneral\n- Fix thing\n\n#buildinpublic #founders"
+    );
+    expect(result.groups["#app"].tasks[0].notes).toEqual(["Took 3 tries"]);
+  });
+});
+
+describe("get_stuck_list", () => {
+  const reasons = async () =>
+    Object.fromEntries((await run("get_stuck_list")).stuck_list.map((i: Row) => [i.task.id, [i.days_stale, i.stuck_reason, i.suggested_action]]));
+
+  it("says what to do about each kind of stuck task", async () => {
+    const recent = { updated_at: "2026-07-09T22:00:00Z" }; // 23 hours ago
+    tables.tasks = [
+      task("stale", { status: "in_progress", updated_at: "2026-07-01T21:00:00Z", assigned_to: "@claude" }),
+      task("stale-unassigned", { status: "in_progress", updated_at: "2026-07-01T21:00:01Z" }),
+      task("fresh", { status: "in_progress", ...recent }),
+      task("dependency", { status: "blocked", blocked_by_task_id: "fresh", ...recent }),
+      task("reason", { status: "blocked", blocked_reason: "Waiting for API access", ...recent }),
+      task("no-reason", { status: "blocked", ...recent }),
+      task("late", { due_date: "2026-07-09", ...recent }),
+      task("due-today", { due_date: "2026-07-10", ...recent }),
     ];
-    expect(dedup(items)).toHaveLength(3);
+    const list = await reasons();
+    expect(Object.keys(list).sort()).toEqual(["dependency", "late", "no-reason", "reason", "stale", "stale-unassigned"]);
+    expect(list.stale).toEqual([9, expect.stringContaining("9 day"), "Check in with @claude or add a progress note"]);
+    expect(list["stale-unassigned"]).toEqual([8, expect.any(String), "Assign to someone or add a progress note"]);
+    expect(list.dependency[2]).toMatch(/clear the dependency/);
+    expect(list.reason).toEqual([0, "Blocked", "Address blocker: Waiting for API access"]);
+    expect(list["no-reason"][2]).toMatch(/Add a blocked_reason/);
+    expect(list.late[1]).toBe("Overdue by 1 day");
   });
 
-  it("TC-SUR13: empty input produces empty output", () => {
-    expect(dedup([])).toHaveLength(0);
-  });
-});
-
-// ── get_stuck_list: suggested action message generation ──────────────────────
-
-describe("get_stuck_list — suggested action messages", () => {
-  // Mirrors the action-message logic in the stale_in_progress branch
-  const buildStaleAction = (assignedTo: string | null): string =>
-    assignedTo
-      ? `Check in with ${assignedTo} or add a progress note`
-      : "Assign to someone or add a progress note";
-
-  it("TC-SUR14: assigned task → check-in message names the assignee", () => {
-    const msg = buildStaleAction("@claude");
-    expect(msg).toContain("@claude");
-    expect(msg).toContain("Check in");
+  it("lists a task once when it is stuck for two reasons, and the stalest first", async () => {
+    tables.tasks = [
+      task("late", { due_date: "2026-07-01", updated_at: "2026-07-08T00:00:00Z" }),
+      task("both", { status: "in_progress", due_date: "2026-07-01", updated_at: "2026-06-01T00:00:00Z" }),
+    ];
+    const result = await run("get_stuck_list");
+    expect(result.stuck_list.map((i: Row) => i.task.id)).toEqual(["both", "late"]);
+    expect(result.stuck_list[0].stuck_reason).toMatch(/In progress/);
   });
 
-  it("TC-SUR15: unassigned task → generic assign message", () => {
-    const msg = buildStaleAction(null);
-    expect(msg).toContain("Assign to someone");
-  });
-
-  // Mirrors the blocked task action logic
-  const buildBlockedAction = (
-    blockedByTaskId: string | null,
-    blockedReason: string | null
-  ): string => {
-    if (blockedByTaskId) return "Resolve blocking task or clear the dependency";
-    if (blockedReason) return `Address blocker: ${blockedReason}`;
-    return "Add a blocked_reason or resolve the blocker";
-  };
-
-  it("TC-SUR16: blocked by dependency → references the dependency", () => {
-    const msg = buildBlockedAction("some-uuid", null);
-    expect(msg).toContain("dependency");
-  });
-
-  it("TC-SUR17: blocked with reason but no dependency → surfaces the reason", () => {
-    const msg = buildBlockedAction(null, "Waiting for API access");
-    expect(msg).toContain("Waiting for API access");
-  });
-
-  it("TC-SUR18: blocked with neither dependency nor reason → prompts to add reason", () => {
-    const msg = buildBlockedAction(null, null);
-    expect(msg).toContain("Add a blocked_reason");
+  it("is empty when nothing is stuck", async () => {
+    expect((await run("get_stuck_list")).stuck_list).toEqual([]);
   });
 });
 
-// ── get_weekly_retro: LinkedIn draft format ──────────────────────────────────
+describe("get_entity_card transactions", () => {
+  const tx = (id: string, date: string | null, customer_id: string | null = "acme"): Row =>
+    ({ ...base, id, date, customer_id, amount: 1, description: id, archived: false });
+  const card = async () => (await run("get_entity_card", { entity_type: "customer", entity_id: "acme" })).linked_transactions.map((t: Row) => t.id);
 
-describe("get_weekly_retro — LinkedIn draft generation", () => {
-  type RetroTask = {
-    title: string;
-    completed_at: string;
-    assigned_to: string | null;
-    notes: string[];
-  };
-
-  const buildLinkedinDraft = (groups: Record<string, { tasks: RetroTask[] }>): string => {
-    let draft = `This week in the build:\n\n`;
-    for (const [tag, group] of Object.entries(groups)) {
-      const label = tag === "ungrouped" ? "General" : tag;
-      draft += `${label}\n`;
-      for (const t of group.tasks) {
-        draft += `- ${t.title}`;
-        if (t.notes.length > 0) draft += ` -- "${t.notes[0]}"`;
-        draft += `\n`;
-      }
-      draft += `\n`;
-    }
-    draft += `#buildinpublic #founders`;
-    return draft;
-  };
-
-  it("TC-SUR19: draft starts with 'This week in the build'", () => {
-    const draft = buildLinkedinDraft({});
-    expect(draft).toContain("This week in the build");
+  it("merges the customer's own and those linked through tasks, newest first, each once", async () => {
+    tables.financial_transactions = [
+      tx("old", "2026-01-01"), tx("both", "2026-06-01"), tx("via-task", "2026-03-01", null), tx("undated", null), tx("unrelated", "2026-07-01", null),
+    ];
+    tables.tasks = [task("t")];
+    const link = (entity_type: string, entity_id: string): Row => ({ company_id: "ott", task_id: "t", entity_type, entity_id });
+    tables.task_links = [link("customer", "acme"), link("transaction", "both"), link("transaction", "via-task")];
+    expect(await card()).toEqual(["both", "via-task", "old", "undated"]);
   });
 
-  it("TC-SUR20: 'ungrouped' tag renders as 'General'", () => {
-    const draft = buildLinkedinDraft({
-      ungrouped: { tasks: [{ title: "Fix thing", completed_at: "", assigned_to: null, notes: [] }] },
+  it("shows the newest five", async () => {
+    tables.financial_transactions = [1, 2, 3, 4, 5, 6, 7].map((d) => tx(`d${d}`, `2026-05-0${d}`));
+    expect(await card()).toEqual(["d7", "d6", "d5", "d4", "d3"]);
+  });
+
+  it("is empty when there are none", async () => {
+    expect(await card()).toEqual([]);
+  });
+});
+
+/** A stored checkpoint. */
+const memory = (id: string, created_at: string, fields: Row = {}): Row => ({
+  id, company_id: "ott", user_id: "org", scope: "org", project: "app", content: id, created_at, created_by: "vince", metadata: { kind: "checkpoint" }, ...fields,
+});
+
+describe("get_project_history", () => {
+  beforeEach(() => {
+    tables.memories = [
+      memory("org-1", "2026-06-15T12:00:00Z"),
+      memory("personal", "2026-06-16T09:30:00Z", { user_id: "vince", scope: "personal" }),
+      memory("ada", "2026-06-17T12:00:00Z", { created_by: "ada" }),
+      memory("ada-personal", "2026-06-18T12:00:00Z", { created_by: "ada", user_id: "ada", scope: "personal" }),
+      memory("decision", "2026-06-19T12:00:00Z", { metadata: { kind: "decision" } }),
+      memory("other-project", "2026-06-20T12:00:00Z", { project: "x" }),
+      memory("other-company", "2026-06-21T12:00:00Z", { company_id: "other" }),
+    ];
+  });
+
+  it.each([
+    [{}, ["personal", "org-1"]],
+    [{ author: "anyone" }, ["ada", "personal", "org-1"]],
+    [{ author: "anyone", scope: "org" }, ["ada", "org-1"]],
+    [{ author: "anyone", scope: "personal" }, ["personal"]],
+    [{ kind: "all" }, ["decision", "personal", "org-1"]],
+    [{ kind: "decision" }, ["decision"]],
+    [{ from_date: "2026-06-16", to_date: "2026-06-16" }, ["personal"]],
+    [{ limit: 1 }, ["personal"]],
+  ])("with %j", async (params, expected) => {
+    expect((await run("get_project_history", { project: "app", ...params })).history.map((m: Row) => m.id)).toEqual(expected);
+  });
+
+  it("makes a table row from the first line of each entry", async () => {
+    tables.memories = [
+      memory("a", "2026-06-15T12:00:00Z", { content: "First | second\nbody" }),
+      memory("b", "2026-06-16T12:00:00Z", { content: "x".repeat(200) }),
+    ];
+    const { markdown } = (await run("get_project_history", { project: "app" })).render.tier_3;
+    expect(markdown.split("\n").slice(2)).toEqual([
+      `| 2026-06-16 | org | ${"x".repeat(117)}... |`,
+      "| 2026-06-15 | org | First \\| second |",
+    ]);
+  });
+
+  it("says so when there is no history", async () => {
+    const text = async (params: Row) => (await run("get_project_history", { project: "none", ...params })).render.tier_3.markdown;
+    expect(await text({})).toBe('No checkpoint history found for project "none".');
+    expect(await text({ kind: "all" })).toBe('No history found for project "none".');
+  });
+});
+
+describe("checkpoint", () => {
+  beforeEach(() => {
+    tables.memories = [
+      memory("ada-2", "2026-07-10T20:00:00Z", { created_by: "ada" }),
+      memory("ada-1", "2026-07-10T18:00:00Z", { created_by: "ada" }),
+      memory("mine", "2026-07-10T14:00:00Z"),
+      memory("yesterday", "2026-07-09T14:00:00Z", { metadata: { kind: "checkpoint", handoff_doc: "docs/handoffs/app-session-handoff-2026-07-09-01.md" } }),
+    ];
+  });
+
+  it("shows the caller's own last checkpoint, or the team's when asked", async () => {
+    expect((await run("checkpoint", { project: "app" })).previous_checkpoint.id).toBe("mine");
+    expect((await run("checkpoint", { project: "app", author: "anyone" })).previous_checkpoint.id).toBe("ada-2");
+    tables.memories = tables.memories.filter((m) => m.created_by === "ada");
+    expect((await run("checkpoint", { project: "app" })).previous_checkpoint).toBeNull();
+  });
+
+  it("names the next handoff file from the whole team's checkpoints today, in the project's folder", async () => {
+    expect((await run("checkpoint", { project: "app" })).handoff_doc_hint).toBe("docs/handoffs/app-session-handoff-2026-07-10-04.md");
+    expect((await run("checkpoint", { project: "new" })).handoff_doc_hint).toBe("handoffs/new-session-handoff-2026-07-10-01.md");
+  });
+
+  it("uses the caller's day, not UTC's", async () => {
+    setNow("2026-07-11T02:00:00Z");
+    expect(await run("checkpoint", { project: "app", timezone: "America/New_York" })).toMatchObject({
+      today: "2026-07-10", handoff_doc_hint: "docs/handoffs/app-session-handoff-2026-07-10-04.md",
     });
-    expect(draft).toContain("General");
-    expect(draft).not.toContain("ungrouped");
   });
 
-  it("TC-SUR21: task with a completion note includes the note as a quote", () => {
-    const draft = buildLinkedinDraft({
-      "#founders-os": {
-        tasks: [
-          {
-            title: "Ship v0.5",
-            completed_at: "",
-            assigned_to: null,
-            notes: ["Took 3 iterations but finally got it right"],
-          },
-        ],
-      },
-    });
-    expect(draft).toContain('"Took 3 iterations but finally got it right"');
-  });
-
-  it("TC-SUR22: task without completion notes has no quote marker", () => {
-    const draft = buildLinkedinDraft({
-      "#founders-os": {
-        tasks: [
-          { title: "Update docs", completed_at: "", assigned_to: null, notes: [] },
-        ],
-      },
-    });
-    expect(draft).not.toContain(' -- "');
-  });
-
-  it("TC-SUR23: draft always ends with hashtags", () => {
-    const draft = buildLinkedinDraft({});
-    expect(draft.endsWith("#buildinpublic #founders")).toBe(true);
+  it("asks for the record to be stored as a new checkpoint", async () => {
+    expect((await run("checkpoint", { project: "app", scope: "personal" })).store_with.params)
+      .toMatchObject({ project: "app", scope: "personal", kind: "checkpoint", resolution: "confirm" });
+    expect((await run("checkpoint")).store_with.params).toMatchObject({ project: "<ask the user>", scope: "org" });
   });
 });
 
-// ── RSS signal: unread count parsing ────────────────────────────────────────
-// Mirrors getRssSignal logic in surfaces/index.ts
+describe("get_last_checkpoint", () => {
+  const last = (params: Row = {}) => run("get_last_checkpoint", params);
 
-describe("getRssSignal — unread count logic", () => {
-  type FeedItem = { is_read?: boolean; feed_id: number };
-  type Feed = { id: number; category?: string };
-
-  const computeRssSignal = (items: FeedItem[], feeds: Feed[]) => {
-    const feedCategoryMap = new Map<number, string>();
-    for (const feed of feeds) {
-      feedCategoryMap.set(feed.id, feed.category ?? "other");
-    }
-    const byCategory: Record<string, number> = {};
-    let totalUnread = 0;
-    for (const item of items) {
-      if (!item.is_read) {
-        totalUnread++;
-        const cat = feedCategoryMap.get(item.feed_id) ?? "other";
-        byCategory[cat] = (byCategory[cat] ?? 0) + 1;
-      }
-    }
-    return { total_unread: totalUnread, by_category: byCategory };
-  };
-
-  it("TC-SUR24: no items produces zero unread", () => {
-    const signal = computeRssSignal([], []);
-    expect(signal.total_unread).toBe(0);
-    expect(signal.by_category).toEqual({});
+  it("returns the newest one, for one project or all", async () => {
+    tables.memories = [memory("app-old", "2026-07-01T00:00:00Z"), memory("x-new", "2026-07-09T00:00:00Z", { project: "x" })];
+    expect(await last()).toMatchObject({ found: true, scope: "global", recommended: { id: "x-new", age_days: 1 }, needs_disambiguation: false });
+    expect(await last({ project: "app" })).toMatchObject({ scope: "app", recommended: { id: "app-old" } });
+    expect(await last({ checkpoint_id: "app-old" })).toMatchObject({ recommended: { id: "app-old" }, needs_disambiguation: false });
+    await expect(last({ checkpoint_id: "missing" })).rejects.toThrow(/not found/);
   });
 
-  it("TC-SUR25: all-read items produce zero unread", () => {
-    const signal = computeRssSignal(
-      [
-        { is_read: true, feed_id: 1 },
-        { is_read: true, feed_id: 2 },
-      ],
-      [{ id: 1, category: "tech" }, { id: 2, category: "finance" }]
-    );
-    expect(signal.total_unread).toBe(0);
+  const nearTie = [memory("a", "2026-07-10T12:00:00Z"), memory("b", "2026-07-09T18:00:00Z", { project: "x" })];
+  it.each([
+    ["two projects within a day", nearTie, {}, true],
+    ["two projects further apart", [nearTie[0], memory("b", "2026-07-08T12:00:00Z", { project: "x" })], {}, false],
+    ["one project within a day", [nearTie[0], memory("b", "2026-07-09T18:00:00Z")], {}, false],
+    ["a near tie outside the project asked for", nearTie, { project: "app" }, false],
+    ["15 days old", [memory("a", "2026-06-25T12:00:00Z")], {}, true],
+    ["14 days old", [memory("a", "2026-06-26T12:00:00Z")], {}, false],
+  ])("%s: unclear is %#", async (_name, memories, params, unclear) => {
+    tables.memories = memories;
+    expect((await last(params)).needs_disambiguation).toBe(unclear);
   });
 
-  it("TC-SUR26: items with is_read=undefined are treated as unread", () => {
-    // is_read omitted → !undefined === true → counted as unread
-    const signal = computeRssSignal(
-      [{ feed_id: 1 }],  // no is_read field
-      [{ id: 1, category: "tech" }]
-    );
-    expect(signal.total_unread).toBe(1);
+  it("asks which one only when resuming with an unclear choice", async () => {
+    tables.memories = nearTie;
+    expect((await last({ intent: "resume" })).conflict.options.map((o: Row) => o.key)).toEqual(["a", "b"]);
+    expect(await last({ intent: "show" })).toMatchObject({ found: true });
+    expect(await last({ intent: "resume", project: "app" })).toMatchObject({ found: true, resume_ready: true });
+    tables.memories = [memory("stale", "2026-05-01T00:00:00Z")];
+    expect(await last({ intent: "resume" })).toMatchObject({ found: true, needs_disambiguation: true });
   });
 
-  it("TC-SUR27: items from unknown feed_id fall into 'other' category", () => {
-    const signal = computeRssSignal(
-      [{ is_read: false, feed_id: 99 }],
-      [{ id: 1, category: "tech" }] // feed 99 not in the feeds array
-    );
-    expect(signal.by_category["other"]).toBe(1);
-  });
-
-  it("TC-SUR28: unread counts are correctly grouped by feed category", () => {
-    const signal = computeRssSignal(
-      [
-        { is_read: false, feed_id: 1 },
-        { is_read: false, feed_id: 1 },
-        { is_read: false, feed_id: 2 },
-        { is_read: true, feed_id: 1 },
-      ],
-      [{ id: 1, category: "tech" }, { id: 2, category: "finance" }]
-    );
-    expect(signal.total_unread).toBe(3);
-    expect(signal.by_category["tech"]).toBe(2);
-    expect(signal.by_category["finance"]).toBe(1);
+  it("offers a teammate's checkpoint without loading it", async () => {
+    tables.memories = [memory("hers", "2026-07-09T00:00:00Z", { created_by: "ada" })];
+    expect(await last()).toMatchObject({ found: false, recommended: null, team_latest_offer: { id: "hers", created_by: "ada" } });
+    expect(await last({ author: "anyone" })).toMatchObject({ found: true, recommended: { id: "hers" } });
+    tables.memories = [];
+    expect(await last({ author: "anyone" })).toMatchObject({ found: false, team_latest_offer: null });
   });
 });
-
-// ── get_entity_card: linked-transactions merge (direct + task-mediated) ───────
-// Mirrors the 4c merge/dedupe/sort logic in get_entity_card: direct customer_id
-// attributions and the legacy task-mediated transactions are merged, deduped by
-// id (direct wins on conflict since it is inserted first), sorted newest-first,
-// and capped at 5 for display.
-
-describe("get_entity_card — linked transactions merge", () => {
-  type Tx = { id: string; date?: string | null };
-
-  const mergeLinkedTx = (direct: Tx[], mediated: Tx[]): Tx[] => {
-    const byId = new Map<string, Tx>();
-    for (const t of [...direct, ...mediated]) {
-      if (!byId.has(t.id)) byId.set(t.id, t);
-    }
-    return [...byId.values()]
-      .sort((a, b) => String(b.date ?? "").localeCompare(String(a.date ?? "")))
-      .slice(0, 5);
-  };
-
-  it("TC-SUR29: a transaction in both direct and mediated sets appears once", () => {
-    const merged = mergeLinkedTx(
-      [{ id: "tx-1", date: "2026-05-20" }],
-      [{ id: "tx-1", date: "2026-05-20" }, { id: "tx-2", date: "2026-05-19" }]
-    );
-    expect(merged.map((t) => t.id)).toEqual(["tx-1", "tx-2"]);
-  });
-
-  it("TC-SUR30: direct attribution wins on id conflict (inserted first)", () => {
-    const merged = mergeLinkedTx(
-      [{ id: "tx-1", date: "2026-05-20" }],
-      [{ id: "tx-1", date: "1999-01-01" }]
-    );
-    expect(merged).toHaveLength(1);
-    expect(merged[0].date).toBe("2026-05-20"); // the direct row, not the mediated one
-  });
-
-  it("TC-SUR31: results are sorted newest date first", () => {
-    const merged = mergeLinkedTx(
-      [
-        { id: "a", date: "2026-01-01" },
-        { id: "b", date: "2026-06-01" },
-      ],
-      [{ id: "c", date: "2026-03-01" }]
-    );
-    expect(merged.map((t) => t.id)).toEqual(["b", "c", "a"]);
-  });
-
-  it("TC-SUR32: output is capped at 5 rows", () => {
-    const direct = Array.from({ length: 8 }, (_, i) => ({
-      id: `tx-${i}`,
-      date: `2026-05-${String(i + 1).padStart(2, "0")}`,
-    }));
-    expect(mergeLinkedTx(direct, [])).toHaveLength(5);
-  });
-
-  it("TC-SUR33: rows with null dates sort last and do not throw", () => {
-    const merged = mergeLinkedTx(
-      [{ id: "a", date: null }, { id: "b", date: "2026-05-01" }],
-      []
-    );
-    expect(merged[0].id).toBe("b");
-    expect(merged[merged.length - 1].id).toBe("a");
-  });
-
-  it("TC-SUR34: empty inputs produce an empty list", () => {
-    expect(mergeLinkedTx([], [])).toHaveLength(0);
-  });
-});
-
-// ── get_project_history: visibility filter, kind filter, timeline markdown ────
-// Mirrors the logic in surfaces/index.ts get_project_history handler.
-
-describe("get_project_history — scope → visibility filter", () => {
-  // Mirrors the handler's scope branch:
-  //   org      → .eq("user_id", "org")
-  //   personal → .eq("user_id", ctx.userId)
-  //   both     → .or(`user_id.eq.${ctx.userId},user_id.eq.org`)
-  const visibility = (scope: "org" | "personal" | "both", userId: string) => {
-    if (scope === "org") return { kind: "eq", value: "org" };
-    if (scope === "personal") return { kind: "eq", value: userId };
-    return { kind: "or", value: `user_id.eq.${userId},user_id.eq.org` };
-  };
-
-  it("TC-SUR35: org scope restricts to org-sentinel rows", () => {
-    expect(visibility("org", "alice")).toEqual({ kind: "eq", value: "org" });
-  });
-
-  it("TC-SUR36: personal scope restricts to the caller's user_id", () => {
-    expect(visibility("personal", "alice")).toEqual({ kind: "eq", value: "alice" });
-  });
-
-  it("TC-SUR37: both scope matches the caller AND org rows", () => {
-    const f = visibility("both", "alice");
-    expect(f.kind).toBe("or");
-    expect(f.value).toContain("user_id.eq.alice");
-    expect(f.value).toContain("user_id.eq.org");
-  });
-});
-
-describe("get_project_history — kind filter", () => {
-  // Mirrors: if (kind !== "all") q = q.eq("metadata->>kind", kind);
-  const appliesKindFilter = (kind: string) => kind !== "all";
-
-  it("TC-SUR38: default 'checkpoint' applies a metadata.kind filter", () => {
-    expect(appliesKindFilter("checkpoint")).toBe(true);
-  });
-
-  it("TC-SUR39: 'all' disables the kind filter", () => {
-    expect(appliesKindFilter("all")).toBe(false);
-  });
-
-  it("TC-SUR40: an arbitrary kind still applies the filter", () => {
-    expect(appliesKindFilter("decision")).toBe(true);
-  });
-});
-
-describe("get_project_history — timeline markdown", () => {
-  // Mirrors the handler's excerpt() and markdown table builder.
-  const excerpt = (text: string): string => {
-    const firstLine = text.split("\n")[0].trim();
-    const clipped = firstLine.length > 120 ? firstLine.slice(0, 117) + "..." : firstLine;
-    return clipped.replace(/\|/g, "\\|");
-  };
-
-  const buildMarkdown = (
-    entries: Array<{ scope: string; content: string; created_at: string }>,
-    kind: string,
-    project: string
-  ) =>
-    entries.length
-      ? `| Date | Scope | Entry |\n|------|-------|-------|\n` +
-        entries
-          .map((e) => `| ${e.created_at.slice(0, 10)} | ${e.scope} | ${excerpt(e.content)} |`)
-          .join("\n")
-      : `No ${kind === "all" ? "" : kind + " "}history found for project "${project}".`;
-
-  it("TC-SUR41: excerpt keeps only the first line", () => {
-    expect(excerpt("Headline here\nbody detail\nmore")).toBe("Headline here");
-  });
-
-  it("TC-SUR42: excerpt clips long first lines to 120 chars with ellipsis", () => {
-    const long = "x".repeat(200);
-    const out = excerpt(long);
-    expect(out.length).toBe(120);
-    expect(out.endsWith("...")).toBe(true);
-  });
-
-  it("TC-SUR43: excerpt escapes pipe characters so the table is not broken", () => {
-    expect(excerpt("a | b | c")).toBe("a \\| b \\| c");
-  });
-
-  it("TC-SUR44: markdown renders one row per entry with a sliced date", () => {
-    const md = buildMarkdown(
-      [
-        { scope: "org", content: "First checkpoint", created_at: "2026-06-15T12:00:00Z" },
-        { scope: "personal", content: "Second checkpoint", created_at: "2026-06-16T09:30:00Z" },
-      ],
-      "checkpoint",
-      "founders-os"
-    );
-    expect(md).toContain("| 2026-06-15 | org | First checkpoint |");
-    expect(md).toContain("| 2026-06-16 | personal | Second checkpoint |");
-  });
-
-  it("TC-SUR45: empty result yields a kind-aware not-found message", () => {
-    expect(buildMarkdown([], "checkpoint", "founders-os")).toBe(
-      'No checkpoint history found for project "founders-os".'
-    );
-    expect(buildMarkdown([], "all", "founders-os")).toBe(
-      'No history found for project "founders-os".'
-    );
-  });
-});
-
-// ── checkpoint: handoff-doc slug + procedure shape ───────────────────────────
-// handoffDocHint is imported from source; the store_with block below is mirrored.
 
 describe("checkpoint — handoff doc hint", () => {
   it("TC-SUR46: builds a slugified path from the project tag", () => {
@@ -577,218 +308,6 @@ describe("checkpoint — handoff doc hint", () => {
     expect(handoffDocHint("social-circle", "2026-07-27", 1, "")).toBe(
       "handoffs/social-circle-session-handoff-2026-07-27-01.md"
     );
-  });
-});
-
-describe("checkpoint — store_with contract", () => {
-  // The store_with block must always direct an append-only checkpoint write.
-  const storeParams = (scope: "org" | "personal", project?: string) => ({
-    scope,
-    project: project ?? "<ask the user>",
-    kind: "checkpoint",
-    resolution: "confirm",
-  });
-
-  it("TC-SUR50: checkpoints store with kind=checkpoint and resolution=confirm", () => {
-    const p = storeParams("org", "founders-os");
-    expect(p.kind).toBe("checkpoint");
-    expect(p.resolution).toBe("confirm");
-  });
-
-  it("TC-SUR51: missing project surfaces an ask-the-user placeholder", () => {
-    expect(storeParams("org").project).toBe("<ask the user>");
-  });
-
-  it("TC-SUR52: scope passes through (defaulting handled by the handler)", () => {
-    expect(storeParams("personal", "x").scope).toBe("personal");
-  });
-});
-
-// ── checkpoint / get_project_history: author selection + team-wide NN ─────────
-// Mirrors the previous_checkpoint pick (author='me' default vs 'anyone') and the
-// always-team-wide today-count that drives the -NN handoff sequence.
-
-describe("checkpoint — author selection and team-wide sequence", () => {
-  type Row = { id: string; created_at: string; created_by: string | null };
-  const CALLER = "vince";
-
-  const pickPrevious = (rows: Row[], caller: string, author: "me" | "anyone") =>
-    author === "anyone" ? rows[0] ?? null : rows.find((r) => r.created_by === caller) ?? null;
-
-  const localDateOf = (ts: string) =>
-    new Date(ts).toLocaleDateString("en-CA", { timeZone: "America/New_York" });
-  const todayCount = (rows: Row[], today: string) =>
-    rows.filter((r) => localDateOf(r.created_at) === today).length;
-
-  // newest-first: Doug x2 today, Vince x1 today, Vince x1 yesterday
-  const rows: Row[] = [
-    { id: "d2", created_at: "2026-07-10T20:00:00Z", created_by: "doug" },
-    { id: "d1", created_at: "2026-07-10T18:00:00Z", created_by: "doug" },
-    { id: "v1", created_at: "2026-07-10T14:00:00Z", created_by: "vince" },
-    { id: "v0", created_at: "2026-07-09T14:00:00Z", created_by: "vince" },
-  ];
-
-  it("TC-SUR53: author='me' returns the caller's own last checkpoint, not the team's newest", () => {
-    expect(pickPrevious(rows, CALLER, "me")?.id).toBe("v1");
-  });
-
-  it("TC-SUR54: author='anyone' returns the team's newest checkpoint", () => {
-    expect(pickPrevious(rows, CALLER, "anyone")?.id).toBe("d2");
-  });
-
-  it("TC-SUR55: NN counts today's checkpoints team-wide, regardless of author", () => {
-    // d2, d1, v1 landed today -> next sequence number is 4
-    expect(todayCount(rows, "2026-07-10") + 1).toBe(4);
-  });
-
-  it("TC-SUR56: author='me' with no own checkpoints returns null (no fallback to a teammate)", () => {
-    const dougOnly = rows.filter((r) => r.created_by === "doug");
-    expect(pickPrevious(dougOnly, CALLER, "me")).toBeNull();
-  });
-});
-
-// ── get_last_checkpoint: scope, disambiguation, ask-vs-answer, no-own edge ─────
-// Mirrors the get_last_checkpoint handler logic in surfaces/index.ts.
-
-describe("get_last_checkpoint — project scope resolution", () => {
-  // Mirrors: const isGlobal = !project;  (omitted project => global search)
-  const isGlobal = (project?: string) => !project;
-
-  it("TC-SUR57: no project means a global, cross-project search", () => {
-    expect(isGlobal(undefined)).toBe(true);
-  });
-
-  it("TC-SUR58: a supplied project scopes the search (no global back-fill)", () => {
-    expect(isGlobal("founders-os")).toBe(false);
-  });
-});
-
-describe("get_last_checkpoint — needs_disambiguation", () => {
-  const DAY = 86_400_000;
-  const STALE = 14; // LAST_CHECKPOINT_STALE_DAYS
-  const NEAR_TIE = 1; // LAST_CHECKPOINT_NEAR_TIE_DAYS
-  type Row = { project: string | null; created_at: string };
-
-  const ageDays = (nowMs: number, ts: string) =>
-    Math.floor((nowMs - new Date(ts).getTime()) / DAY);
-  const daysBetween = (a: string, b: string) =>
-    Math.abs(new Date(a).getTime() - new Date(b).getTime()) / DAY;
-
-  const needsDisambiguation = (isGlobal: boolean, rows: Row[], nowMs: number) => {
-    const top = rows[0];
-    const runnerUp = rows[1];
-    const crossProjectNearTie =
-      isGlobal &&
-      !!runnerUp &&
-      runnerUp.project !== top.project &&
-      daysBetween(top.created_at, runnerUp.created_at) <= NEAR_TIE;
-    const staleTop = ageDays(nowMs, top.created_at) > STALE;
-    return crossProjectNearTie || staleTop;
-  };
-
-  const NOW = new Date("2026-07-20T12:00:00Z").getTime();
-
-  it("TC-SUR59: global cross-project runner-up within 3 days flags disambiguation", () => {
-    const rows = [
-      { project: "founders-os", created_at: "2026-07-19T12:00:00Z" },
-      { project: "smatched", created_at: "2026-07-18T12:00:00Z" },
-    ];
-    expect(needsDisambiguation(true, rows, NOW)).toBe(true);
-  });
-
-  it("TC-SUR60: global runner-up from the SAME project does not flag", () => {
-    const rows = [
-      { project: "founders-os", created_at: "2026-07-19T12:00:00Z" },
-      { project: "founders-os", created_at: "2026-07-18T12:00:00Z" },
-    ];
-    expect(needsDisambiguation(true, rows, NOW)).toBe(false);
-  });
-
-  it("TC-SUR61: global cross-project runner-up OUTSIDE the near-tie window does not flag", () => {
-    const rows = [
-      { project: "founders-os", created_at: "2026-07-19T12:00:00Z" },
-      { project: "smatched", created_at: "2026-07-10T12:00:00Z" }, // ~9 days back
-    ];
-    expect(needsDisambiguation(true, rows, NOW)).toBe(false);
-  });
-
-  it("TC-SUR62: a recommended older than 14 days flags disambiguation", () => {
-    const rows = [{ project: "founders-os", created_at: "2026-07-01T12:00:00Z" }]; // 19 days
-    expect(needsDisambiguation(false, rows, NOW)).toBe(true);
-  });
-
-  it("TC-SUR63: a fresh single recommended does not flag", () => {
-    const rows = [{ project: "founders-os", created_at: "2026-07-19T12:00:00Z" }];
-    expect(needsDisambiguation(false, rows, NOW)).toBe(false);
-  });
-
-  it("TC-SUR64: project scope ignores the cross-project near-tie rule", () => {
-    // Same rows as TC-SUR59 but scoped (isGlobal=false): only staleness can flag,
-    // and the top is fresh, so no disambiguation.
-    const rows = [
-      { project: "founders-os", created_at: "2026-07-19T12:00:00Z" },
-      { project: "smatched", created_at: "2026-07-18T12:00:00Z" },
-    ];
-    expect(needsDisambiguation(false, rows, NOW)).toBe(false);
-  });
-
-  it("TC-SUR64d: a cross-project runner-up 2 days back is NOT a tie (NEAR_TIE_DAYS=1)", () => {
-    // A clear winner: 1d-old top vs a 2-days-earlier checkpoint on another project.
-    // Under the tightened 1-day window this no longer flags (would have at 3).
-    const rows = [
-      { project: "vouch", created_at: "2026-07-19T12:00:00Z" },
-      { project: "social-circle", created_at: "2026-07-17T12:00:00Z" },
-    ];
-    expect(needsDisambiguation(true, rows, NOW)).toBe(false);
-  });
-});
-
-describe("get_last_checkpoint — ask vs answer", () => {
-  // Mirrors: resume + ambiguous + 2+ candidates => conflict; else data.
-  const decide = (
-    intent: "show" | "resume",
-    needsDisambiguation: boolean,
-    candidateCount: number
-  ) =>
-    intent === "resume" && needsDisambiguation && candidateCount >= 2 ? "conflict" : "data";
-
-  it("TC-SUR65: show always answers with data, even when ambiguous", () => {
-    expect(decide("show", true, 3)).toBe("data");
-  });
-
-  it("TC-SUR66: resume with a clear winner answers with data", () => {
-    expect(decide("resume", false, 3)).toBe("data");
-  });
-
-  it("TC-SUR67: resume into ambiguity with 2+ candidates asks (conflict)", () => {
-    expect(decide("resume", true, 3)).toBe("conflict");
-  });
-
-  it("TC-SUR68: resume flagged but only one candidate does not force a pick", () => {
-    expect(decide("resume", true, 1)).toBe("data");
-  });
-});
-
-describe("get_last_checkpoint — no own checkpoints edge", () => {
-  // Mirrors: author='me' with zero rows offers the team-latest but never
-  // auto-substitutes it (found stays false; the offer is a separate field).
-  type Offer = { id: string; created_by: string | null } | null;
-  const buildNone = (author: "me" | "anyone", teamLatest: Offer) => ({
-    found: false,
-    recommended: null as null,
-    team_latest_offer: author === "me" ? teamLatest : null,
-  });
-
-  it("TC-SUR69: no own checkpoints returns found=false with an offer, not a substitution", () => {
-    const r = buildNone("me", { id: "d1", created_by: "doug" });
-    expect(r.found).toBe(false);
-    expect(r.recommended).toBeNull();
-    expect(r.team_latest_offer).toEqual({ id: "d1", created_by: "doug" });
-  });
-
-  it("TC-SUR70: author='anyone' with zero rows carries no offer (search was already team-wide)", () => {
-    const r = buildNone("anyone", { id: "d1", created_by: "doug" });
-    expect(r.team_latest_offer).toBeNull();
   });
 });
 
@@ -870,12 +389,6 @@ describe("get_last_checkpoint — handoff doc extraction", () => {
   });
 });
 
-// ── checkpoint: handoff folder derivation ────────────────────────────────────
-// deriveHandoffFolder is imported from source. The tool has no filesystem
-// access, so the folder a project uses is learned from the path its previous
-// checkpoint already wrote - but only when that path is canonically named, so
-// earlier drift is not taught forward.
-
 describe("checkpoint — handoff folder derivation", () => {
   it("TC-SUR90: learns the folder from structured metadata, prefix included", () => {
     expect(
@@ -931,8 +444,6 @@ describe("checkpoint — handoff folder derivation", () => {
     ).toBeNull();
   });
 });
-
-// ── checkpoint: per-day sequence from the files, not the record count ────────
 
 describe("checkpoint — next handoff sequence", () => {
   const withPointer = (path: string) => ({ content: "", metadata: { handoff_doc: path } });

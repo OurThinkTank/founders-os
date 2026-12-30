@@ -2,7 +2,7 @@
 // Tests for src/tools/dates.ts - getLocalDateStr
 // ============================================================
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
-import { getLocalDateStr } from "../tools/dates.js";
+import { enrichDates, getLocalDateStr, getLocalTimezone } from "../tools/dates.js";
 
 // YYYY-MM-DD regex
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
@@ -112,5 +112,23 @@ describe("getLocalDateStr", () => {
     expect(nyDate).toBe("2025-03-15"); // NY is still on the prior day (the original bug)
 
     vi.useRealTimers();
+  });
+});
+
+// Regression: the setup page once offered "Asia/Mumbai", which is not a real
+// timezone name. Every reply with a timestamp then failed after the work was
+// already saved, so the AI could repeat it.
+describe("an unknown FOUNDERS_OS_TIMEZONE", () => {
+  afterEach(() => vi.unstubAllEnvs());
+
+  it("is ignored in favor of the system timezone", () => {
+    vi.stubEnv("FOUNDERS_OS_TIMEZONE", "Asia/Mumbai");
+    expect(getLocalTimezone()).toBe(Intl.DateTimeFormat().resolvedOptions().timeZone);
+    expect(() => enrichDates({ created_at: "2026-06-01T12:00:00Z" })).not.toThrow();
+  });
+
+  it("does not affect a real timezone name", () => {
+    vi.stubEnv("FOUNDERS_OS_TIMEZONE", "Asia/Kolkata");
+    expect(getLocalTimezone()).toBe("Asia/Kolkata");
   });
 });

@@ -1,6 +1,8 @@
+import { endOfDateFilter } from "../dates.js";
 import { z } from "zod";
 import { conflict } from "../conflict.js";
 import { writeAuditLog } from "../audit.js";
+import { requireLiveRow } from "../filters.js";
 import type { ToolContext } from "../../types/context.js";
 import { ADDITIVE, DESTRUCTIVE, READ_ONLY } from "../annotations.js";
 
@@ -35,6 +37,9 @@ export const interactionTools = {
       body?: string;
       interaction_date?: string;
     }) => {
+      await requireLiveRow(ctx, "customers", params.customer_id, "Customer");
+      if (params.contact_id) await requireLiveRow(ctx, "contacts", params.contact_id, "Contact");
+
       const { data, error } = await ctx.db
         .from("interactions")
         .insert({
@@ -71,7 +76,7 @@ export const interactionTools = {
       to_date: z
         .string()
         .optional()
-        .describe("Only show interactions on or before this date (ISO 8601)"),
+        .describe("Only show interactions on or before this date (ISO 8601). A date without a time includes that whole day."),
       since: z
         .string()
         .optional()
@@ -110,7 +115,7 @@ export const interactionTools = {
         query = query.gte("interaction_date", fromDate);
       }
       if (toDate) {
-        query = query.lte("interaction_date", toDate);
+        query = query.lte("interaction_date", endOfDateFilter(toDate));
       }
 
       const { data, error } = await query;
@@ -127,7 +132,7 @@ export const interactionTools = {
       "Soft-delete a logged interaction (email, call, meeting, etc.) by its UUID. " +
       "Interactions are append-only touchpoint history, so there is no archive state - " +
       "removal is a soft-delete, recoverable for 30 days, then purged. " +
-      "On first call returns a `conflict` with DELETE / CANCEL options; pass mode after the user decides.",
+      "On first call returns a `conflict` with DELETE / CANCEL options; pass `resolution` after the user decides.",
     parameters: z.object({
       interaction_id: z.string().uuid().describe("Interaction UUID to remove."),
       resolution: z

@@ -12,6 +12,7 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 import { registerToolMap, type ToolMap } from "../register.js";
 import {
+  ensureOwnerRecorded,
   isOwner,
   isLastOwner,
   ownerPermissionError,
@@ -115,6 +116,7 @@ export const memberTools: ToolMap = {
     ) => {
       if (!(await isOwner(ctx))) return ownerPermissionError();
 
+      await ensureOwnerRecorded(ctx);
       const companyId = ctx.companyId;
 
       // Check if already exists
@@ -173,7 +175,8 @@ export const memberTools: ToolMap = {
       "Promote or demote a team member's owner status. Owners can manage financial access, " +
       "add/remove members, and read the audit log. " +
       "Promoting automatically grants 'write' financial access. " +
-      "You cannot demote the last remaining owner — add another owner first. " +
+      "The person must already be a member: use add_member first. " +
+      "You cannot demote the last remaining owner - add another owner first. " +
       "Requires owner role.",
     parameters: z.object({
       target_user_id: z
@@ -203,21 +206,30 @@ export const memberTools: ToolMap = {
         };
       }
 
+      await ensureOwnerRecorded(ctx);
       const companyId = ctx.companyId;
 
       // Fetch current state for audit snapshot
-      const { data: existing } = await ctx.db
+      const { data: existing, error: existingErr } = await ctx.db
         .from("company_members")
         .select("user_id, display_name, is_owner, financial_access")
         .eq("company_id", companyId)
         .eq("user_id", target_user_id)
-        .single();
+        .maybeSingle();
+      if (existingErr) throw new Error(`Failed to look up member: ${existingErr.message}`);
 
-      const beforeState = existing
-        ? { is_owner: existing.is_owner, financial_access: existing.financial_access }
-        : null;
+      if (!existing) {
+        return {
+          error: "member_not_found",
+          message:
+            `'${target_user_id}' is not a member of this company, so nothing was changed. ` +
+            "Check the user_id with list_members, or add them with add_member first.",
+        };
+      }
 
-      // On promote: upsert with is_owner: true and financial_access: write
+      const beforeState = { is_owner: existing.is_owner, financial_access: existing.financial_access };
+
+      // On promote: set is_owner to true and financial_access to write
       // On demote: update is_owner to false (preserve financial_access)
       const updatePayload = targetIsOwner
         ? { is_owner: true, financial_access: "write" as FinancialAccessLevel }
@@ -225,16 +237,9 @@ export const memberTools: ToolMap = {
 
       const { data, error } = await ctx.db
         .from("company_members")
-        .upsert(
-          {
-            company_id: companyId,
-            user_id: target_user_id,
-            ...updatePayload,
-            // Preserve display_name on update; set null on insert
-            ...(existing ? {} : { display_name: null, financial_access: "write" as FinancialAccessLevel }),
-          },
-          { onConflict: "company_id,user_id" }
-        )
+        .update(updatePayload)
+        .eq("company_id", companyId)
+        .eq("user_id", target_user_id)
         .select("user_id, display_name, is_owner, financial_access")
         .single();
 
@@ -287,6 +292,7 @@ export const memberTools: ToolMap = {
         };
       }
 
+      await ensureOwnerRecorded(ctx);
       const companyId = ctx.companyId;
 
       // Fetch before state for audit log

@@ -11,9 +11,12 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 import { registerToolMap, type ToolMap } from "../register.js";
 import {
+  ensureOwnerRecorded,
   getFinancialAccess,
+  getMemberAccess,
   isOwner,
   isLastOwner,
+  missingMemberNote,
   ownerPermissionError,
   writeAuditLog,
   type FinancialAccessLevel,
@@ -55,7 +58,7 @@ export const financialManagementTools: ToolMap = {
     annotations: DESTRUCTIVE,
     description:
       "Grant or restrict a team member's access to financial tools. " +
-      "Requires owner role. " +
+      "Requires owner role. Adds the person as a member if they are not one yet, so check the user_id. " +
       "Access levels: 'none' = no financial tools; 'read' = view only (balances, transactions, reports); " +
       "'write' = full access including add, edit, and delete. " +
       "Owners cannot set their own access to 'none' or 'read' if they are the last owner — " +
@@ -97,6 +100,8 @@ export const financialManagementTools: ToolMap = {
             "Add another owner first, then adjust your access if needed.",
         };
       }
+
+      await ensureOwnerRecorded(ctx);
 
       // Fetch the current state for the audit log before/after snapshot
       const { data: existing } = await ctx.db
@@ -182,36 +187,18 @@ export const financialManagementTools: ToolMap = {
           financial_access: level,
           is_owner: callerIsOwner,
           note:
-            level === "none"
+            (await missingMemberNote(ctx)) ??
+            (level === "none"
               ? "You do not have access to any financial tools. Contact an owner to request access."
               : level === "read"
               ? "You can view financial data but cannot add, modify, or delete entries."
-              : "You have full financial access.",
+              : "You have full financial access."),
         };
       }
 
       // Owner checking another user
-      const { data, error } = await ctx.db
-        .from("company_members")
-        .select("user_id, is_owner, financial_access")
-        .eq("company_id", ctx.companyId)
-        .eq("user_id", targetId)
-        .single();
-
-      if (error || !data) {
-        return {
-          user_id: targetId,
-          financial_access: "write",
-          is_owner: true,
-          note: "No member record found — this user is operating in solo/owner mode with full write access.",
-        };
-      }
-
-      return {
-        user_id: data.user_id,
-        financial_access: data.financial_access,
-        is_owner: data.is_owner,
-      };
+      const { financial_access, is_owner } = await getMemberAccess(ctx, targetId);
+      return { user_id: targetId, financial_access, is_owner };
     },
   },
 
@@ -238,14 +225,15 @@ export const financialManagementTools: ToolMap = {
           "Defaults to 'all' for owners, 'mine' for non-owners."
         ),
       domain: z
-        .enum(["financial", "crm", "memory", "playbooks", "access", "members"])
+        .enum(["financial", "crm", "tasks", "projects", "memory", "playbooks", "access", "members"])
         .optional()
         .describe(
           "Filter by domain group. " +
           "'financial' = transactions, accounts, categories. " +
-          "'crm' = customer and tag deletes. " +
-          "'memory' = org-scoped memory store/forget. " +
-          "'playbooks' = playbook runs. " +
+          "'crm' = customer, contact, interaction, and tag removals. " +
+          "'tasks' and 'projects' = task and project removals. " +
+          "'memory' = org-scoped memory store/update/forget. " +
+          "'playbooks' = playbook runs and removals. " +
           "'access' = financial access changes. " +
           "'members' = member add/remove/promote."
         ),

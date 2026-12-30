@@ -682,8 +682,8 @@ Params: { tag_id: <tag_q2_id>, new_name: "H1 2026 <run_id>" }
 ### Expected result
 
 A `conflict` response with type `silent_default`. Options:
-- "Yes, update everywhere" (`propagate: true`)
-- "No, just rename in the registry" (`propagate: false`)
+- "Yes, update everywhere" (`cascade: true`)
+- "No, just rename in the registry" (`cascade: false`)
 
 Context includes task and customer counts.
 

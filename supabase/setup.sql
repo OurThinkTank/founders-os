@@ -260,7 +260,8 @@ create table tag_registry (
   created_at  timestamptz not null default now()
 );
 
-create unique index idx_tag_registry_slug     on tag_registry (company_id, slug);
+-- Names and slugs are unique among live rows only, so one in the trash can be reused.
+create unique index idx_tag_registry_slug     on tag_registry (company_id, slug) where deleted_at is null;
 create index        idx_tag_registry_company  on tag_registry (company_id);
 create index        idx_tag_registry_archived on tag_registry (company_id) where archived = true;
 create index        idx_tag_registry_deleted  on tag_registry (deleted_at) where deleted_at is not null;
@@ -277,10 +278,10 @@ create table playbooks (
   deleted_at  timestamptz,
   created_at  timestamptz not null default now(),
   updated_at  timestamptz not null default now(),
-  unique (company_id, slug),
   constraint playbooks_id_company_unique unique (id, company_id)
 );
 
+create unique index idx_playbooks_company_slug on playbooks (company_id, slug) where deleted_at is null;
 create index idx_playbooks_company  on playbooks (company_id);
 create index idx_playbooks_archived on playbooks (company_id) where archived = true;
 create index idx_playbooks_deleted  on playbooks (deleted_at) where deleted_at is not null;
@@ -350,7 +351,7 @@ create table projects (
   constraint chk_projects_status check (status in ('active', 'paused', 'completed', 'archived'))
 );
 
-create unique index idx_projects_company_slug   on projects (company_id, slug);
+create unique index idx_projects_company_slug   on projects (company_id, slug) where deleted_at is null;
 create index        idx_projects_company_status on projects (company_id, status);
 create index        idx_projects_deleted        on projects (deleted_at) where deleted_at is not null;
 
@@ -360,7 +361,10 @@ create trigger trg_projects_updated
 
 -- ── customer_summary view ────────────────────────────────────
 
-create or replace view customer_summary as
+-- security_invoker: the caller's own row level security applies.
+-- open_tasks leaves out archived tasks and personal tasks, which are private.
+create or replace view customer_summary
+with (security_invoker = true) as
 select
   c.id,
   c.organization_name,
@@ -398,6 +402,8 @@ select
     where tl.entity_type = 'customer'
       and tl.entity_id = c.id::text
       and t.status in ('todo', 'in_progress', 'blocked')
+      and t.scope = 'org'
+      and t.archived_at is null
       and t.deleted_at is null
   ) as open_tasks
 from customers c
@@ -697,10 +703,10 @@ create table financial_categories (
   deleted_at timestamptz,
   created_at timestamptz             not null default now(),
   updated_at timestamptz             not null default now(),
-  unique (company_id, name),
   constraint financial_categories_id_company_unique unique (id, company_id)
 );
 
+create unique index idx_financial_categories_company_name on financial_categories (company_id, name) where deleted_at is null;
 create index idx_financial_categories_company on financial_categories (company_id);
 create index idx_financial_categories_type    on financial_categories (company_id, type);
 create index idx_fin_categories_deleted       on financial_categories (deleted_at) where deleted_at is not null;
@@ -722,10 +728,10 @@ create table financial_accounts (
   deleted_at      timestamptz,
   created_at      timestamptz   not null default now(),
   updated_at      timestamptz   not null default now(),
-  unique (company_id, name),
   constraint financial_accounts_id_company_unique unique (id, company_id)
 );
 
+create unique index idx_financial_accounts_company_name on financial_accounts (company_id, name) where deleted_at is null;
 create index idx_financial_accounts_company on financial_accounts (company_id);
 create index idx_fin_accounts_deleted      on financial_accounts (deleted_at) where deleted_at is not null;
 
@@ -897,9 +903,89 @@ begin
 end;
 $$;
 
+-- ── RPC: create_financial_transfer ─────────────────────────
+-- Records both sides of a transfer and updates both balances, or neither.
+
+create or replace function create_financial_transfer(
+  p_company_id      text,
+  p_date            date,
+  p_out_description text,
+  p_in_description  text,
+  p_amount          numeric,
+  p_category_id     uuid,
+  p_from_account_id uuid,
+  p_to_account_id   uuid
+)
+returns jsonb
+language plpgsql
+set search_path = public
+as $$
+declare
+  v_out financial_transactions;
+  v_in  financial_transactions;
+begin
+  -- Lock both accounts in a fixed order, so two opposite transfers at the
+  -- same moment wait for each other instead of failing.
+  perform 1 from financial_accounts
+    where id in (p_from_account_id, p_to_account_id)
+    order by id for update;
+
+  v_out := create_financial_transaction(
+    p_company_id, p_date, p_out_description, -abs(p_amount), p_category_id,
+    p_from_account_id, p_to_account_id, true);
+  v_in := create_financial_transaction(
+    p_company_id, p_date, p_in_description, abs(p_amount), p_category_id,
+    p_to_account_id, p_from_account_id, true);
+  return jsonb_build_object('outflow', to_jsonb(v_out), 'inflow', to_jsonb(v_in));
+end;
+$$;
+
+-- ── RPC: restore_financial_transactions ────────────────────
+-- Takes transactions out of the trash and re-applies their balances,
+-- or changes nothing. Both sides of a transfer are passed together.
+
+create or replace function restore_financial_transactions(
+  p_company_id      text,
+  p_transaction_ids uuid[]
+)
+returns setof financial_transactions
+language plpgsql
+set search_path = public
+as $$
+declare
+  v_id uuid;
+  v_tx financial_transactions;
+begin
+  -- Same lock order as create_financial_transfer.
+  perform 1 from financial_accounts
+    where id in (select account_id from financial_transactions where id = any (p_transaction_ids))
+    order by id for update;
+
+  foreach v_id in array p_transaction_ids loop
+    update financial_transactions
+      set deleted_at = null, archived = false
+      where id = v_id
+        and company_id = p_company_id
+        and deleted_at is not null
+    returning * into v_tx;
+
+    if not found then
+      raise exception 'Transaction % is not in the trash', v_id;
+    end if;
+
+    update financial_accounts
+      set balance = balance + v_tx.amount
+      where id = v_tx.account_id;
+
+    return next v_tx;
+  end loop;
+end;
+$$;
+
 -- ── View: financial_pl_summary ───────────────────────────────
 
-create or replace view financial_pl_summary as
+create or replace view financial_pl_summary
+with (security_invoker = true) as
 select
   t.company_id,
   date_trunc('month', t.date)  as month,
@@ -915,7 +1001,8 @@ group by t.company_id, date_trunc('month', t.date), c.name, c.type;
 
 -- ── View: financial_pl_by_customer_summary ───────────────────
 
-create or replace view financial_pl_by_customer_summary as
+create or replace view financial_pl_by_customer_summary
+with (security_invoker = true) as
 select
   t.company_id,
   date_trunc('month', t.date)  as month,
@@ -1089,11 +1176,15 @@ begin
   get diagnostics n = row_count;
   if n > 0 then counts := counts || jsonb_build_object('financial_transactions', n); end if;
 
-  delete from financial_accounts where deleted_at < cutoff;
+  -- Skip accounts and categories a remaining transaction still uses. Their
+  -- foreign keys would fail the delete and roll back the whole purge.
+  delete from financial_accounts a where a.deleted_at < cutoff
+    and not exists (select 1 from financial_transactions t where t.account_id = a.id);
   get diagnostics n = row_count;
   if n > 0 then counts := counts || jsonb_build_object('financial_accounts', n); end if;
 
-  delete from financial_categories where deleted_at < cutoff;
+  delete from financial_categories c where c.deleted_at < cutoff
+    and not exists (select 1 from financial_transactions t where t.category_id = c.id);
   get diagnostics n = row_count;
   if n > 0 then counts := counts || jsonb_build_object('financial_categories', n); end if;
 
@@ -1430,6 +1521,10 @@ grant usage, select on all sequences in schema public to service_role, authentic
 grant execute on function create_financial_transaction(
   text, date, text, numeric, uuid, uuid, uuid, boolean, uuid
 ) to anon, authenticated, service_role;
+grant execute on function create_financial_transfer(
+  text, date, text, text, numeric, uuid, uuid, uuid
+) to service_role;
+grant execute on function restore_financial_transactions(text, uuid[]) to service_role;
 
 -- ============================================================
 -- SCHEMA VERSION MARKER
@@ -1462,11 +1557,11 @@ $$;
 
 grant select, insert, update, delete on public.founders_os_meta to service_role, authenticated;
 
--- 37 = consolidated through internal migration 037. Keep in lockstep
+-- 38 = includes migration 038. Keep in lockstep
 -- with EXPECTED_SCHEMA_VERSION in packages/core/src/schema-version.ts
 -- (schema-version-lint.test.ts enforces this).
 insert into founders_os_meta (key, value)
-  values ('schema_version', '37')
+  values ('schema_version', '38')
   on conflict (key) do nothing;
 
 -- ============================================================

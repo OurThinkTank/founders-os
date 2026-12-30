@@ -24,10 +24,11 @@ import { getLocalDateStr } from "../dates.js";
 import { getFinancialAccess, financialPermissionError } from "./access.js";
 import { writeAuditLog } from "../audit.js";
 import { handleRemove, removeResolutionParams, type RemoveMode, type RemoveResolution } from "../remove.js";
-import { tagFilterParams, resolveTagList } from "../filters.js";
+import { requireLiveRow, tagFilterParams, resolveTagList } from "../filters.js";
 import type { Render } from "../../types/render.js";
+import { findTransferPair, TRANSFER_IN, TRANSFER_OUT } from "./transfers.js";
 import type { ToolContext } from "../../types/context.js";
-import { validateTags } from "../tags/index.js";
+import { validateTags, withTagAdvice } from "../tags/index.js";
 import { ADDITIVE, DESTRUCTIVE, EDIT, READ_ONLY } from "../annotations.js";
 
 // Note on helpers used inside contextual handlers:
@@ -97,6 +98,101 @@ export function rollupByCustomer(
     });
 }
 
+/**
+ * Reads every row of a query. The Data API caps each response (1,000 rows by
+ * default) without an error, which would make totals too low. The query needs
+ * an order that is the same on every page, with no ties.
+ */
+async function readAllRows<T>(
+  query: () => { range(from: number, to: number): PromiseLike<{ data: unknown; error: { message: string } | null }> },
+  errorPrefix: string
+): Promise<T[]> {
+  const PAGE = 1000;
+  const rows: T[] = [];
+  for (;;) {
+    const { data, error } = await query().range(rows.length, rows.length + PAGE - 1);
+    if (error) throw new Error(`${errorPrefix}: ${error.message}`);
+    const page = (data ?? []) as T[];
+    // A server may cap pages below PAGE, so only an empty page is the end.
+    if (page.length === 0) return rows;
+    rows.push(...page);
+  }
+}
+
+/** True when a date range starts on the first and ends on the last day of a month. */
+function coversWholeMonths(from: string, to: string): boolean {
+  const dayAfter = new Date(`${to}T00:00:00Z`);
+  dayAfter.setUTCDate(dayAfter.getUTCDate() + 1);
+  return from.endsWith("-01") && dayAfter.getUTCDate() === 1;
+}
+
+/**
+ * P&L rows for an exact date range, in the shape of the P&L views and with
+ * the same exclusions. Reads in pages because the Data API caps each response.
+ */
+async function sumTransactions(
+  ctx: ToolContext,
+  from: string,
+  to: string,
+  customerId: string | undefined,
+  byCustomer: boolean
+) {
+  const PAGE = 1000;
+  const rows = new Map<string, {
+    month: string;
+    category: string;
+    category_type: "income" | "expense";
+    total: number;
+    customer_id?: string | null;
+    customer_name?: string | null;
+  }>();
+  let lastId: string | null = null;
+  for (;;) {
+    let q = ctx.db
+      .from("financial_transactions")
+      .select("id, date, amount, customer_id, financial_categories(name, type), customers(organization_name)")
+      .eq("company_id", ctx.companyId)
+      .eq("exclude_from_reports", false)
+      .eq("archived", false)
+      .is("deleted_at", null)
+      .gte("date", from)
+      .lte("date", to)
+      .order("id")
+      .limit(PAGE);
+    if (customerId) q = q.eq("customer_id", customerId);
+    if (lastId) q = q.gt("id", lastId);
+    const { data, error } = await q;
+    if (error) throw new Error(`Failed to get P&L report: ${error.message}`);
+    const page = (data ?? []) as any[];
+    for (const t of page) {
+      const month = `${t.date.slice(0, 7)}-01T00:00:00+00:00`; // as the views return it
+      const { name, type } = t.financial_categories;
+      const key = JSON.stringify([month, name, type, byCustomer ? t.customer_id : null]);
+      const row = rows.get(key) ?? {
+        month,
+        category: name,
+        category_type: type,
+        total: 0,
+        ...(byCustomer
+          ? { customer_id: t.customer_id, customer_name: t.customers?.organization_name ?? null }
+          : {}),
+      };
+      row.total += Number(t.amount);
+      rows.set(key, row);
+    }
+    // A server may cap pages below PAGE, so only an empty page is the end.
+    if (page.length === 0) break;
+    lastId = page[page.length - 1].id;
+  }
+  return [...rows.values()]
+    .map((r) => ({ ...r, total: Math.round(r.total * 10_000) / 10_000 }))
+    .sort((a, b) =>
+      b.month.localeCompare(a.month) ||
+      a.category_type.localeCompare(b.category_type) ||
+      a.category.localeCompare(b.category)
+    );
+}
+
 export const financialTools: ToolMap = {
   add_transaction: {
     title: "Add Transaction",
@@ -156,20 +252,12 @@ export const financialTools: ToolMap = {
 
       const signedAmount = cat.type === "income" ? Math.abs(amount) : -Math.abs(amount);
 
+      await requireLiveRow(ctx, "financial_accounts", account_id, "Account");
+
       // Optional customer attribution. These tools run as the service role
       // (RLS bypassed), so this app-layer check is the tenant boundary:
       // mirror the category lookup exactly — id + company_id + deleted_at.
-      if (customer_id) {
-        const { data: cust, error: custErr } = await ctx.db
-          .from("customers")
-          .select("id")
-          .eq("id", customer_id)
-          .eq("company_id", ctx.companyId)
-          .is("deleted_at", null)
-          .single();
-        if (custErr || !cust)
-          throw new Error(`Customer not found: ${custErr?.message ?? "unknown error"}`);
-      }
+      if (customer_id) await requireLiveRow(ctx, "customers", customer_id, "Customer");
 
       const { data, error } = await ctx.db.rpc("create_financial_transaction", {
         p_company_id: ctx.companyId,
@@ -211,10 +299,7 @@ export const financialTools: ToolMap = {
         after_state: { date, description, amount: signedAmount, category_id, account_id, customer_id: customer_id ?? null, exclude_from_reports, tags: tags ?? [] },
       });
 
-      const result: Record<string, unknown> = { ...(data as Record<string, unknown>), tags: tags ?? [] };
-      if (tagResult.warnings.length > 0) result.tag_warnings = tagResult.warnings;
-      if (tagResult.auto_registered.length > 0) result.tags_auto_registered = tagResult.auto_registered;
-      return result;
+      return withTagAdvice({ ...(data as Record<string, unknown>), tags: tags ?? [] }, tagResult);
     },
   },
 
@@ -265,7 +350,8 @@ export const financialTools: ToolMap = {
         .from("financial_transactions")
         .select(
           "id, date, description, amount, exclude_from_reports, tags, customer_id, created_at, " +
-          "financial_categories(name, type), financial_accounts!account_id(name)"
+          "financial_categories(name, type), financial_accounts!account_id(name)",
+          { count: "exact" }
         )
         .eq("company_id", ctx.companyId)
         .or("archived.is.null,archived.eq.false")
@@ -287,7 +373,7 @@ export const financialTools: ToolMap = {
           : query.contains("tags", tagList);
       }
 
-      const { data, error } = await query;
+      const { data, error, count } = await query;
       if (error) throw new Error(`Failed to list transactions: ${error.message}`);
 
       // Build tier_3 markdown fallback
@@ -298,6 +384,7 @@ export const financialTools: ToolMap = {
         financial_categories: { name: string; type: string } | null;
         financial_accounts: { name: string } | null;
       }[];
+      const totalCount = count ?? txRows.length;
       const fmtTx = (n: number) => n.toLocaleString("en-US", { style: "currency", currency: "USD" });
       const txTable =
         `| Date | Description | Amount | Category | Account |\n` +
@@ -311,11 +398,14 @@ export const financialTools: ToolMap = {
               } | ${t.financial_accounts?.name ?? "-"} |`
           )
           .join("\n") +
-        (txRows.length > 20 ? `\n\n_Showing 20 of ${txRows.length} transactions_` : "");
+        (totalCount > Math.min(20, txRows.length)
+          ? `\n\n_Showing ${Math.min(20, txRows.length)} of ${totalCount} transactions_`
+          : "");
 
       return {
         transactions: data,
         count: txRows.length,
+        total_count: totalCount,
         render: {
           tier_1: {
             format_hint: "table",
@@ -375,17 +465,7 @@ export const financialTools: ToolMap = {
       // When attributing (not detaching), the customer must exist in this
       // company and not be soft-deleted. Service role bypasses RLS, so this
       // app-layer check is the tenant boundary.
-      if (customer_id) {
-        const { data: cust, error: custErr } = await ctx.db
-          .from("customers")
-          .select("id")
-          .eq("id", customer_id)
-          .eq("company_id", ctx.companyId)
-          .is("deleted_at", null)
-          .single();
-        if (custErr || !cust)
-          throw new Error(`Customer not found: ${custErr?.message ?? "unknown error"}`);
-      }
+      if (customer_id) await requireLiveRow(ctx, "customers", customer_id, "Customer");
 
       const { data, error } = await ctx.db
         .from("financial_transactions")
@@ -443,10 +523,7 @@ export const financialTools: ToolMap = {
         after_state: { name, type, tags: tags ?? [] },
       });
 
-      const result: Record<string, unknown> = { ...(data as Record<string, unknown>) };
-      if (tagResult.warnings.length > 0) result.tag_warnings = tagResult.warnings;
-      if (tagResult.auto_registered.length > 0) result.tags_auto_registered = tagResult.auto_registered;
-      return result;
+      return withTagAdvice({ ...(data as Record<string, unknown>) }, tagResult);
     },
   },
 
@@ -544,10 +621,7 @@ export const financialTools: ToolMap = {
         after_state: { name, initial_balance, tags: tags ?? [] },
       });
 
-      const result: Record<string, unknown> = { ...(data as Record<string, unknown>) };
-      if (tagResult.warnings.length > 0) result.tag_warnings = tagResult.warnings;
-      if (tagResult.auto_registered.length > 0) result.tags_auto_registered = tagResult.auto_registered;
-      return result;
+      return withTagAdvice({ ...(data as Record<string, unknown>) }, tagResult);
     },
   },
 
@@ -598,9 +672,7 @@ export const financialTools: ToolMap = {
     description:
       "Record a transfer of funds between two capital accounts. " +
       "Both legs are marked exclude_from_reports=true so they don't skew P&L. " +
-      "If the inflow leg fails after the outflow succeeds, the outflow is automatically " +
-      "reversed to keep account balances consistent. For full atomicity, a future " +
-      "migration will wrap both legs in a single DB transaction.",
+      "Both legs and both balances are saved together, or nothing changes.",
     parameters: z.object({
       date: z
         .string()
@@ -630,97 +702,30 @@ export const financialTools: ToolMap = {
         return { error: "Cannot transfer to the same account: from_account_id and to_account_id must differ" };
       }
 
-      const { data: outflow, error: outErr } = await ctx.db.rpc(
-        "create_financial_transaction",
-        {
-          p_company_id: ctx.companyId,
-          p_date: date,
-          p_description: `Transfer out: ${description}`,
-          p_amount: -Math.abs(amount),
-          p_category_id: category_id,
-          p_account_id: from_account_id,
-          p_transfer_to_account_id: to_account_id,
-          p_exclude_from_reports: true,
-        }
-      );
-      if (outErr) throw new Error(`Transfer outflow failed: ${outErr.message}`);
+      await requireLiveRow(ctx, "financial_accounts", from_account_id, "From account");
+      await requireLiveRow(ctx, "financial_accounts", to_account_id, "To account");
+      await requireLiveRow(ctx, "financial_categories", category_id, "Category");
 
-      const { data: inflow, error: inErr } = await ctx.db.rpc(
-        "create_financial_transaction",
-        {
-          p_company_id: ctx.companyId,
-          p_date: date,
-          p_description: `Transfer in: ${description}`,
-          p_amount: Math.abs(amount),
-          p_category_id: category_id,
-          p_account_id: to_account_id,
-          p_transfer_to_account_id: from_account_id,
-          p_exclude_from_reports: true,
-        }
-      );
-
-      if (inErr) {
-        // Inflow failed - attempt to reverse the outflow so balances stay consistent.
-        const outflowId = (outflow as { id?: string } | null)?.id;
-        if (outflowId) {
-          const { error: rollbackErr } = await ctx.db.rpc(
-            "delete_financial_transaction",
-            { p_company_id: ctx.companyId, p_transaction_id: outflowId }
-          );
-          if (rollbackErr) {
-            // Both inflow and rollback failed - return structured partial failure
-            // instead of throwing, so the AI can relay actionable instructions.
-            const manualAction =
-              `One transaction needs to be deleted manually to restore correct balances.`;
-            const incidentMarkdown =
-              `**Transfer did not complete cleanly**\n\n` +
-              `The transfer started, but only one side went through and the cleanup ` +
-              `step also failed. Account balances are currently inconsistent until ` +
-              `the manual step below runs.\n\n` +
-              `**What happened on the inflow side:** ${inErr.message}\n\n` +
-              `**What happened on the cleanup:** ${rollbackErr.message}\n\n` +
-              `**You will need to:** ${manualAction}`;
-            const render: Render = {
-              tier_1: {
-                format_hint: "incident",
-                instructions: {
-                  scope:
-                    "show that the transfer did not complete cleanly. Lead with " +
-                    "the manual action the user has to take. Show both error " +
-                    "messages beneath so the user can understand what went wrong.",
-                  format:
-                    "danger / red header per the standard color conventions; the " +
-                    "manual action is the prominent call-to-action at the top; " +
-                    "both error messages appear as plain prose beneath.",
-                  forbidden:
-                    "do not bury the manual action - balances are inconsistent " +
-                    "until the user acts; do not paraphrase the error messages " +
-                    "(the user needs the literal text); do not present this as " +
-                    "anything less than a failure that needs manual intervention.",
-                },
-              },
-              tier_3: {
-                markdown: incidentMarkdown,
-              },
-              do_not: [
-                "Do not invent new color meanings; use the standard color conventions.",
-                "Do not auto-retry the transfer - the user has to verify state first.",
-              ],
-            };
-            return {
-              partial_failure: true,
-              outflow_id: outflowId,
-              inflow_error: inErr.message,
-              rollback_error: rollbackErr.message,
-              manual_action_required: manualAction,
-              render,
-            };
-          }
-        }
+      const { data, error } = await ctx.db.rpc("create_financial_transfer", {
+        p_company_id: ctx.companyId,
+        p_date: date,
+        p_out_description: `${TRANSFER_OUT}${description}`,
+        p_in_description: `${TRANSFER_IN}${description}`,
+        p_amount: amount,
+        p_category_id: category_id,
+        p_from_account_id: from_account_id,
+        p_to_account_id: to_account_id,
+      });
+      if (error) {
+        // Only an answer from the database, which has a code, proves nothing was saved.
         throw new Error(
-          `Transfer inflow failed (outflow has been reversed): ${inErr.message}`
+          error.code
+            ? `Transfer failed, nothing was changed: ${error.message}`
+            : `No answer came back, so the transfer may have been saved: ${error.message}. ` +
+              "Check list_transactions before trying again, or the money could move twice."
         );
       }
+      const { outflow, inflow } = data as { outflow: unknown; inflow: unknown };
 
       const outflowData = outflow as { id?: string } | null;
       const inflowData = inflow as { id?: string } | null;
@@ -782,17 +787,7 @@ export const financialTools: ToolMap = {
 
       // When customer_id is provided, validate it against the company first.
       // Service role bypasses RLS, so this app-layer check is the tenant boundary.
-      if (customer_id) {
-        const { data: cust, error: custErr } = await ctx.db
-          .from("customers")
-          .select("id")
-          .eq("id", customer_id)
-          .eq("company_id", ctx.companyId)
-          .is("deleted_at", null)
-          .single();
-        if (custErr || !cust)
-          throw new Error(`Customer not found: ${custErr?.message ?? "unknown error"}`);
-      }
+      if (customer_id) await requireLiveRow(ctx, "customers", customer_id, "Customer");
 
       // Pick the source view. Either customer_id or group_by_customer triggers
       // the by-customer view; everything else falls back to the original
@@ -809,32 +804,37 @@ export const financialTools: ToolMap = {
       };
 
       let data: PlRow[] = [];
-      if (usesByCustomerView) {
-        let q = ctx.db
-          .from("financial_pl_by_customer_summary")
-          .select("month, category, category_type, total, customer_id, customer_name")
-          .eq("company_id", ctx.companyId)
-          .gte("month", from_date)
-          .lte("month", to_date)
-          .order("month", { ascending: false })
-          .order("category_type")
-          .order("category");
-        if (customer_id) q = q.eq("customer_id", customer_id);
-        const { data: byCustData, error: byCustErr } = await q;
-        if (byCustErr) throw new Error(`Failed to get P&L report: ${byCustErr.message}`);
-        data = (byCustData ?? []) as PlRow[];
+      if (!coversWholeMonths(from_date, to_date)) {
+        // The views hold monthly totals, so part of a month has to be added
+        // up from the transactions themselves.
+        data = await sumTransactions(ctx, from_date, to_date, customer_id, usesByCustomerView);
+      } else if (usesByCustomerView) {
+        data = await readAllRows<PlRow>(() => {
+          const q = ctx.db
+            .from("financial_pl_by_customer_summary")
+            .select("month, category, category_type, total, customer_id, customer_name")
+            .eq("company_id", ctx.companyId)
+            .gte("month", from_date)
+            .lte("month", to_date)
+            .order("month", { ascending: false })
+            .order("category_type")
+            .order("category")
+            .order("customer_id");
+          return customer_id ? q.eq("customer_id", customer_id) : q;
+        }, "Failed to get P&L report");
       } else {
-        const { data: catData, error: catErr } = await ctx.db
-          .from("financial_pl_summary")
-          .select("month, category, category_type, total")
-          .eq("company_id", ctx.companyId)
-          .gte("month", from_date)
-          .lte("month", to_date)
-          .order("month", { ascending: false })
-          .order("category_type")
-          .order("category");
-        if (catErr) throw new Error(`Failed to get P&L report: ${catErr.message}`);
-        data = (catData ?? []) as PlRow[];
+        data = await readAllRows<PlRow>(
+          () => ctx.db
+            .from("financial_pl_summary")
+            .select("month, category, category_type, total")
+            .eq("company_id", ctx.companyId)
+            .gte("month", from_date)
+            .lte("month", to_date)
+            .order("month", { ascending: false })
+            .order("category_type")
+            .order("category"),
+          "Failed to get P&L report"
+        );
       }
 
       const income = data
@@ -923,8 +923,8 @@ export const financialTools: ToolMap = {
     title: "Remove Transaction",
     annotations: DESTRUCTIVE,
     description:
-      "Remove a transaction by archiving (hides from views and reports, recoverable) or permanently " +
-      "deleting (reverses the balance effect). On first call, returns a `conflict` with confirm / archive / cancel. " +
+      "Remove a transaction by archiving (hides from views and reports, recoverable) or deleting " +
+      "(reverses the balance effect, recoverable for 30 days). On first call, returns a `conflict` with confirm / archive / cancel. " +
       "If the transaction is one leg of a transfer, confirming the deletion removes both legs together " +
       "to keep the books balanced.",
     parameters: z.object({
@@ -999,6 +999,9 @@ export const financialTools: ToolMap = {
           return data;
         },
         deleteFn: async () => {
+          // Find the other leg first, so a failed lookup changes nothing.
+          const paired = deleteBoth ? await findTransferPair(ctx, tx, "live") : null;
+
           // Soft-delete this transaction (reverses balance via RPC)
           const { error } = await ctx.db.rpc("soft_delete_financial_transaction", {
             p_company_id: ctx.companyId,
@@ -1006,79 +1009,65 @@ export const financialTools: ToolMap = {
           });
           if (error) throw new Error(`Failed to delete transaction: ${error.message}`);
 
-          // If delete_both, also soft-delete the paired transfer leg
-          if (deleteBoth && tx.transfer_to_account_id) {
-            const { data: paired } = await ctx.db
-              .from("financial_transactions")
-              .select("id, date, description, amount, account_id")
-              .eq("company_id", ctx.companyId)
-              .eq("transfer_to_account_id", tx.account_id)
-              .eq("account_id", tx.transfer_to_account_id)
-              .eq("date", tx.date)
-              .neq("id", transaction_id)
-              .is("deleted_at", null)
-              .limit(1)
-              .single();
-
-            if (paired) {
-              const { error: pairErr } = await ctx.db.rpc("soft_delete_financial_transaction", {
-                p_company_id: ctx.companyId,
-                p_transaction_id: paired.id,
-              });
-              if (pairErr) {
-                const manualAction = `The paired transfer leg still needs to be deleted manually to restore correct balances.`;
-                const incidentMarkdown =
-                  `**Paired transaction did not delete cleanly**\n\n` +
-                  `The primary transaction was deleted, but its paired transfer leg ` +
-                  `could not be removed. Account balances will be inconsistent until ` +
-                  `the pair is cleared.\n\n` +
-                  `**What happened:** ${pairErr.message}\n\n` +
-                  `**You will need to:** ${manualAction}`;
-                const render: Render = {
-                  tier_1: {
-                    format_hint: "incident",
-                    instructions: {
-                      scope:
-                        "show that the primary delete succeeded but its paired " +
-                        "transfer leg did not. Lead with the manual action; show " +
-                        "the error message so the user can understand what went wrong.",
-                      format:
-                        "danger / red header per the standard color conventions; the " +
-                        "manual action is the prominent call-to-action; the error " +
-                        "message appears as plain prose beneath.",
-                      forbidden:
-                        "do not bury the manual action - balances are inconsistent " +
-                        "until the user acts; do not paraphrase the error message.",
-                    },
+          // Soft-delete the paired transfer leg
+          if (paired) {
+            const { error: pairErr } = await ctx.db.rpc("soft_delete_financial_transaction", {
+              p_company_id: ctx.companyId,
+              p_transaction_id: paired.id,
+            });
+            if (pairErr) {
+              const manualAction = `The paired transfer leg still needs to be deleted manually to restore correct balances.`;
+              const incidentMarkdown =
+                `**Paired transaction did not delete cleanly**\n\n` +
+                `The primary transaction was deleted, but its paired transfer leg ` +
+                `could not be removed. Account balances will be inconsistent until ` +
+                `the pair is cleared.\n\n` +
+                `**What happened:** ${pairErr.message}\n\n` +
+                `**You will need to:** ${manualAction}`;
+              const render: Render = {
+                tier_1: {
+                  format_hint: "incident",
+                  instructions: {
+                    scope:
+                      "show that the primary delete succeeded but its paired " +
+                      "transfer leg did not. Lead with the manual action; show " +
+                      "the error message so the user can understand what went wrong.",
+                    format:
+                      "danger / red header per the standard color conventions; the " +
+                      "manual action is the prominent call-to-action; the error " +
+                      "message appears as plain prose beneath.",
+                    forbidden:
+                      "do not bury the manual action - balances are inconsistent " +
+                      "until the user acts; do not paraphrase the error message.",
                   },
-                  tier_3: {
-                    markdown: incidentMarkdown,
-                  },
-                  do_not: [
-                    "Do not invent new color meanings; use the standard color conventions.",
-                  ],
-                };
-                return {
-                  partial_failure: true,
-                  deleted_id: transaction_id,
-                  paired_delete_error: pairErr.message,
-                  manual_action_required: manualAction,
-                  render,
-                };
-              }
-              await writeAuditLog(ctx, {
-                action: "delete_financial_transaction",
-                entity_type: "financial_transaction",
-                entity_id: paired.id,
-                before_state: {
-                  date: (paired as { date: string }).date,
-                  description: (paired as { description: string }).description,
-                  amount: (paired as { amount: number }).amount,
-                  account_id: (paired as { account_id: string }).account_id,
                 },
-                metadata: { paired_with: transaction_id, force_mode: "delete_both" },
-              });
+                tier_3: {
+                  markdown: incidentMarkdown,
+                },
+                do_not: [
+                  "Do not invent new color meanings; use the standard color conventions.",
+                ],
+              };
+              return {
+                partial_failure: true,
+                deleted_id: transaction_id,
+                paired_delete_error: pairErr.message,
+                manual_action_required: manualAction,
+                render,
+              };
             }
+            await writeAuditLog(ctx, {
+              action: "delete_financial_transaction",
+              entity_type: "financial_transaction",
+              entity_id: paired.id,
+              before_state: {
+                date: paired.date,
+                description: paired.description,
+                amount: paired.amount,
+                account_id: paired.account_id,
+              },
+              metadata: { paired_with: transaction_id, force_mode: "delete_both" },
+            });
           }
         },
       });
@@ -1113,33 +1102,37 @@ export const financialTools: ToolMap = {
         : new Date().getUTCFullYear();
       const ytdStart = `${currentYear}-01-01`;
 
-      const [accountsResult, plResult] = await Promise.all([
+      const [accountsResult, plRows] = await Promise.all([
         ctx.db
           .from("financial_accounts")
           .select("name, balance")
           .eq("company_id", ctx.companyId)
           .eq("archived", false)
           .is("deleted_at", null),
-        ctx.db
-          .from("financial_pl_summary")
-          .select("category_type, total")
-          .eq("company_id", ctx.companyId)
-          .gte("month", ytdStart),
+        readAllRows<{ category_type: string; total: number | string }>(
+          () => ctx.db
+            .from("financial_pl_summary")
+            .select("category_type, total")
+            .eq("company_id", ctx.companyId)
+            .gte("month", ytdStart)
+            .order("month")
+            .order("category_type")
+            .order("category"),
+          "Failed to fetch P&L"
+        ),
       ]);
 
       if (accountsResult.error)
         throw new Error(`Failed to fetch accounts: ${accountsResult.error.message}`);
-      if (plResult.error)
-        throw new Error(`Failed to fetch P&L: ${plResult.error.message}`);
 
       const totalAssets = (accountsResult.data ?? []).reduce(
         (s, a) => s + Number(a.balance),
         0
       );
-      const ytdIncome = (plResult.data ?? [])
+      const ytdIncome = plRows
         .filter((r) => r.category_type === "income")
         .reduce((s, r) => s + Number(r.total), 0);
-      const ytdExpenses = (plResult.data ?? [])
+      const ytdExpenses = plRows
         .filter((r) => r.category_type === "expense")
         .reduce((s, r) => s + Math.abs(Number(r.total)), 0);
 
@@ -1192,7 +1185,7 @@ export const financialTools: ToolMap = {
     annotations: DESTRUCTIVE,
     description:
       "Remove a financial account by archiving (hides from active views, recoverable) or " +
-      "permanently deleting. On first call, returns a `conflict` with ARCHIVE / DELETE / CANCEL. " +
+      "deleting (recoverable for 30 days). On first call, returns a `conflict` with ARCHIVE / DELETE / CANCEL. " +
       "Accounts with active (non-deleted) transactions cannot be deleted - the delete " +
       "option becomes available once the account has no live transactions.",
     parameters: z.object({
@@ -1217,11 +1210,12 @@ export const financialTools: ToolMap = {
       // so soft-deleted children don't threaten referential integrity and must
       // not block removal - otherwise a leftover soft-deleted transaction wedges
       // the account in the archived state permanently.
-      const { count: txCount } = await ctx.db
+      const { count: txCount, error: countErr } = await ctx.db
         .from("financial_transactions")
         .select("id", { count: "exact", head: true })
         .eq("account_id", account_id)
         .is("deleted_at", null);
+      if (countErr) throw new Error(`Could not check for transactions, nothing was changed: ${countErr.message}`);
 
       const linked_data: Record<string, number> = {};
       if ((txCount ?? 0) > 0) linked_data["transaction(s)"] = txCount!;
@@ -1229,8 +1223,8 @@ export const financialTools: ToolMap = {
       // Block hard delete if transactions exist (FK constraint)
       const hasTx = (txCount ?? 0) > 0;
       const deleteWarning = hasTx
-        ? "This account has transactions and cannot be permanently deleted. Use archive instead."
-        : "The account and its balance will be permanently removed.";
+        ? "This account has transactions and cannot be deleted. Use archive instead."
+        : undefined;
 
       return handleRemove({
         ctx,
@@ -1281,7 +1275,7 @@ export const financialTools: ToolMap = {
     annotations: DESTRUCTIVE,
     description:
       "Remove a financial category by archiving (hides from active views, recoverable) or " +
-      "permanently deleting. On first call, returns a `conflict` with ARCHIVE / DELETE / CANCEL. " +
+      "deleting (recoverable for 30 days). On first call, returns a `conflict` with ARCHIVE / DELETE / CANCEL. " +
       "Categories with active (non-deleted) transactions cannot be deleted.",
     parameters: z.object({
       category_id: z.string().uuid().describe("Category UUID to remove."),
@@ -1303,19 +1297,20 @@ export const financialTools: ToolMap = {
 
       // Count LIVE (non-soft-deleted) transactions only. Soft-deleted children
       // must not block removal (see remove_account for the rationale).
-      const { count: txCount } = await ctx.db
+      const { count: txCount, error: countErr } = await ctx.db
         .from("financial_transactions")
         .select("id", { count: "exact", head: true })
         .eq("category_id", category_id)
         .is("deleted_at", null);
+      if (countErr) throw new Error(`Could not check for transactions, nothing was changed: ${countErr.message}`);
 
       const linked_data: Record<string, number> = {};
       if ((txCount ?? 0) > 0) linked_data["transaction(s)"] = txCount!;
 
       const hasTx = (txCount ?? 0) > 0;
       const deleteWarning = hasTx
-        ? "This category has transactions and cannot be permanently deleted. Use archive instead."
-        : "The category will be permanently removed.";
+        ? "This category has transactions and cannot be deleted. Use archive instead."
+        : undefined;
 
       return handleRemove({
         ctx,
