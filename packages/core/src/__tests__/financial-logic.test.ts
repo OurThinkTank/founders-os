@@ -1,131 +1,217 @@
 // ============================================================
-// Tests for financial tools: logic and sign convention
+// Tests for the financial tools, run against an in-memory database
 // ============================================================
-// These tests validate the amount sign logic, YTD date
-// computation, and parameter handling without a real DB.
-// ============================================================
-import { describe, it, expect, vi, beforeEach } from "vitest";
+import { describe, it, expect, beforeEach } from "vitest";
+import type { Row } from "./helpers/fake-db.js";
+import { base, makeCtx, seedTables } from "./helpers/setup.js";
+import { financialTools, rollupByCustomer } from "../tools/financial/index.js";
 
-// ── Amount sign convention ───────────────────────────────────────────────────
-// Derived from add_transaction handler: income → positive, expense → negative
+let tables: Record<string, Row[]>;
+let ctx: any;
+const run = (name: string, params: Row = {}): Promise<any> => financialTools[name].handler(ctx, params);
+const setAccess = (level: "none" | "read" | "write") => {
+  Object.assign(tables.company_members[0], { is_owner: false, financial_access: level });
+};
 
-describe("Financial amount sign convention", () => {
-  const applySign = (amount: number, type: "income" | "expense") =>
-    type === "income" ? Math.abs(amount) : -Math.abs(amount);
+beforeEach(() => {
+  tables = seedTables();
+  tables.customers.push({ ...base, id: "theirs", company_id: "other", organization_name: "Theirs" });
+  tables.financial_accounts = [
+    { ...base, id: "bank", name: "Bank", balance: 1000, archived: false, tags: ["main"] },
+    { ...base, id: "card", name: "Card", balance: 200, archived: false, tags: [] },
+    { ...base, id: "old", name: "Old", balance: 5000, archived: true, tags: [] },
+    { ...base, id: "theirs", company_id: "other", name: "Theirs", balance: 9000, archived: false, tags: [] },
+  ];
+  tables.financial_categories = [
+    { ...base, id: "sales", name: "Sales", type: "income", archived: false, tags: [] },
+    { ...base, id: "rent", name: "Rent", type: "expense", archived: false, tags: ["fixed"] },
+    { ...base, id: "ads", name: "Ads", type: "expense", archived: true, tags: [] },
+  ];
+  ctx = makeCtx(tables);
+});
 
-  it("TC-F01: income category produces a positive amount", () => {
-    expect(applySign(100, "income")).toBe(100);
+describe("add_transaction", () => {
+  const add = (category_id: string, amount: number, fields: Row = {}) =>
+    run("add_transaction", { date: "2026-03-01", description: "T", amount, category_id, account_id: "bank", ...fields });
+
+  it("adds income to the balance and takes expenses off", async () => {
+    expect((await add("sales", 100)).amount).toBe(100);
+    expect((await add("rent", 99.5)).amount).toBe(-99.5);
+    expect(tables.financial_accounts[0].balance).toBe(1000.5);
   });
 
-  it("TC-F02: expense category produces a negative amount", () => {
-    expect(applySign(100, "expense")).toBe(-100);
+  it("takes the sign from the category, whatever sign the amount has", async () => {
+    expect((await add("sales", -250)).amount).toBe(250);
+    expect((await add("rent", -250)).amount).toBe(-250);
   });
 
-  it("TC-F03: sign is applied regardless of the input sign (always absolute)", () => {
-    // Even if caller passes a negative number, we force the sign from category type
-    expect(applySign(-250, "income")).toBe(250);
-    expect(applySign(-250, "expense")).toBe(-250);
+  it("accepts only positive amounts and full dates as input", () => {
+    const id = "11111111-1111-4111-8111-111111111111";
+    const valid = { date: "2026-03-01", description: "T", amount: 5, category_id: id, account_id: id };
+    const ok = (fields: Row) => financialTools.add_transaction.parameters.safeParse({ ...valid, ...fields }).success;
+    expect(ok({})).toBe(true);
+    expect(ok({ amount: -5 })).toBe(false);
+    expect(ok({ amount: 0 })).toBe(false);
+    expect(ok({ date: "03/01/2026" })).toBe(false);
   });
 
-  it("TC-F04: zero amount stays zero regardless of type", () => {
-    expect(applySign(0, "income")).toBe(0);
-    expect(applySign(0, "expense")).toBe(-0); // -0 === 0 in JS
-    expect(applySign(0, "expense") === 0).toBe(true);
+  it("records the customer and tags, and passes on tag advice", async () => {
+    tables.tag_registry = [{ ...base, id: "t", name: "marketing", slug: "marketing" }];
+    const result = await add("sales", 100, { customer_id: "acme", tags: ["marketin", "bug"] });
+    expect(tables.financial_transactions[0]).toMatchObject({ customer_id: "acme", tags: ["marketin", "bug"] });
+    expect(result.tag_warnings).toMatchObject([{ code: "typo", tag: "marketin" }]);
+    expect(result.tags_auto_registered).toEqual(["bug"]);
   });
 
-  it("TC-F05: fractional amounts are preserved", () => {
-    expect(applySign(99.99, "expense")).toBe(-99.99);
+  it("refuses another company's customer or account", async () => {
+    await expect(add("sales", 100, { customer_id: "theirs" })).rejects.toThrow(/Customer not found/);
+    await expect(add("sales", 100, { account_id: "theirs" })).rejects.toThrow(/Account not found/);
+    expect(tables.financial_transactions).toEqual([]);
   });
 });
 
-// ── YTD date calculation ─────────────────────────────────────────────────────
-// From get_financial_summary: ytdStart = `${currentYear}-01-01`
-
-describe("YTD start date", () => {
-  it("TC-F06: YTD start is January 1 of the current UTC year", () => {
-    const currentYear = new Date().getUTCFullYear();
-    const ytdStart = `${currentYear}-01-01`;
-    expect(ytdStart).toMatch(/^\d{4}-01-01$/);
-    expect(ytdStart.startsWith(String(currentYear))).toBe(true);
-  });
-
-  it("TC-F07: YTD start format is YYYY-01-01", () => {
-    // Simulate a fixed year to ensure format is always correct
-    const year = 2025;
-    expect(`${year}-01-01`).toBe("2025-01-01");
+describe("transfer_between_accounts", () => {
+  it("moves the amount out of one account and into the other", async () => {
+    const { outflow, inflow } = await run("transfer_between_accounts", {
+      date: "2026-03-01", description: "Pay card", amount: 500, from_account_id: "bank", to_account_id: "card", category_id: "rent",
+    });
+    expect([outflow.amount, inflow.amount]).toEqual([-500, 500]);
+    expect(tables.financial_accounts.slice(0, 2).map((a) => a.balance)).toEqual([500, 700]);
   });
 });
 
-// ── P&L aggregation logic ────────────────────────────────────────────────────
-// Validates the reduce logic used in get_pl_report
-
-describe("P&L aggregation", () => {
-  type PLRow = { category_type: "income" | "expense"; total: number | string };
-
-  const calcNetFromRows = (rows: PLRow[]) => {
-    const income = rows
-      .filter((r) => r.category_type === "income")
-      .reduce((s, r) => s + Number(r.total), 0);
-    const expenses = rows
-      .filter((r) => r.category_type === "expense")
-      .reduce((s, r) => s + Math.abs(Number(r.total)), 0);
-    return { income, expenses, net: income - expenses };
-  };
-
-  it("TC-F08: net is income minus expenses", () => {
-    const rows: PLRow[] = [
-      { category_type: "income", total: 10000 },
-      { category_type: "expense", total: -3000 },
+describe("list_transactions", () => {
+  beforeEach(() => {
+    const tx = (id: string, date: string, fields: Row = {}): Row =>
+      ({ ...base, id, date, description: id, amount: 10, account_id: "bank", category_id: "sales", customer_id: null, archived: false, tags: [], ...fields });
+    tables.financial_transactions = [
+      tx("feb", "2026-02-28"), tx("mar-1", "2026-03-01", { customer_id: "acme" }), tx("mar-31", "2026-03-31", { account_id: "card", tags: ["a", "b"] }),
+      tx("apr", "2026-04-01", { category_id: "rent", tags: ["a"] }),
+      tx("archived", "2026-03-05", { archived: true }), tx("trashed", "2026-03-05", { deleted_at: "2026-03-06" }),
+      tx("theirs", "2026-03-05", { company_id: "other" }),
     ];
-    const { net } = calcNetFromRows(rows);
-    expect(net).toBe(7000); // 10000 - abs(-3000) = 10000 - 3000
+  });
+  const ids = async (params: Row) => (await run("list_transactions", params)).transactions.map((t: Row) => t.id);
+
+  it("lists live transactions, newest first", async () => {
+    expect(await ids({})).toEqual(["apr", "mar-31", "mar-1", "feb"]);
   });
 
-  it("TC-F09: expense totals stored as negative numbers are treated as positive", () => {
-    // DB stores expenses as negative values; the report takes Math.abs
-    const rows: PLRow[] = [
-      { category_type: "expense", total: -500 },
-      { category_type: "expense", total: -200 },
-    ];
-    const { expenses } = calcNetFromRows(rows);
-    expect(expenses).toBe(700);
+  it.each([
+    [{ from_date: "2026-03-01", to_date: "2026-03-31" }, ["mar-31", "mar-1"]],
+    [{ account_id: "card" }, ["mar-31"]],
+    [{ category_id: "rent" }, ["apr"]],
+    [{ customer_id: "acme" }, ["mar-1"]],
+    [{ tags: ["a", "b"] }, ["mar-31"]],
+    [{ tags: ["a", "b"], tag_match: "any" }, ["apr", "mar-31"]],
+  ])("filters by %j", async (params, expected) => {
+    expect(await ids(params)).toEqual(expected);
   });
 
-  it("TC-F10: string totals from the view are coerced to numbers", () => {
-    // DB views can return numeric columns as strings
-    const rows: PLRow[] = [
-      { category_type: "income", total: "1500" },
-      { category_type: "expense", total: "-300" },
-    ];
-    const { net } = calcNetFromRows(rows);
-    expect(net).toBe(1200);
-  });
-
-  it("TC-F11: empty rows produce zero net", () => {
-    const { net } = calcNetFromRows([]);
-    expect(net).toBe(0);
+  it("says how many there are when the list is cut short", async () => {
+    expect(await run("list_transactions", { limit: 1 })).toMatchObject({ count: 1, total_count: 4 });
   });
 });
 
-// ── Transfer atomicity note ──────────────────────────────────────────────────
+describe("set_transaction_customer", () => {
+  beforeEach(() => {
+    tables.financial_transactions = [
+      { ...base, id: "shared", company_id: "other", customer_id: "theirs", amount: 1 },
+      { ...base, id: "mine", customer_id: null, amount: 1 },
+      { ...base, id: "shared", customer_id: null, amount: 1 },
+    ];
+  });
 
-describe("Transfer between accounts", () => {
-  it("TC-F12: outflow amount is always negative, inflow always positive", () => {
-    const amount = 500;
-    const outflowAmount = -Math.abs(amount);
-    const inflowAmount = Math.abs(amount);
-    expect(outflowAmount).toBe(-500);
-    expect(inflowAmount).toBe(500);
+  it("sets and clears the customer", async () => {
+    await run("set_transaction_customer", { transaction_id: "mine", customer_id: "acme" });
+    expect(tables.financial_transactions[1].customer_id).toBe("acme");
+    await run("set_transaction_customer", { transaction_id: "mine", customer_id: null });
+    expect(tables.financial_transactions[1].customer_id).toBeNull();
+  });
+
+  it("changes only its own company's rows", async () => {
+    await run("set_transaction_customer", { transaction_id: "shared", customer_id: "acme" });
+    expect(tables.financial_transactions.map((t) => t.customer_id)).toEqual(["theirs", null, "acme"]);
+  });
+
+  it("refuses another company's customer", async () => {
+    await expect(run("set_transaction_customer", { transaction_id: "mine", customer_id: "theirs" })).rejects.toThrow(/Customer not found/);
+    expect(tables.financial_transactions[1].customer_id).toBeNull();
   });
 });
 
-// ── By-customer P&L rollup ──────────────────────────────────────────────────
-// Tests the pure rollupByCustomer reducer that get_pl_report uses when called
-// with group_by_customer:true. Verifies bucketing, sign handling, and the
-// invariant that the rollup totals reconcile to the top-level totals.
+describe("accounts and categories", () => {
+  it("add_account starts at the given balance, or 0", async () => {
+    await run("add_account", { name: "Savings", initial_balance: 750 });
+    await run("add_account", { name: "Cash" });
+    expect(tables.financial_accounts.slice(-2)).toMatchObject([
+      { company_id: "ott", name: "Savings", balance: 750, initial_balance: 750 }, { name: "Cash", balance: 0, initial_balance: 0 },
+    ]);
+  });
 
-import { rollupByCustomer } from "../tools/financial/index.js";
+  it("add_category stores the type", async () => {
+    await run("add_category", { name: "Travel", type: "expense", tags: ["bug"] });
+    expect(tables.financial_categories.at(-1)).toMatchObject({ company_id: "ott", name: "Travel", type: "expense", tags: ["bug"] });
+  });
 
+  it("list_accounts hides archived accounts and other companies'", async () => {
+    const names = async (params = {}) => (await run("list_accounts", params)).map((a: Row) => a.name);
+    expect(await names()).toEqual(["Bank", "Card"]);
+    expect(await names({ include_archived: true })).toEqual(["Bank", "Card", "Old"]);
+    expect(await names({ tag: "main" })).toEqual(["Bank"]);
+  });
+
+  it("list_categories filters by type", async () => {
+    const names = async (params = {}) => (await run("list_categories", params)).map((c: Row) => c.name);
+    expect(await names()).toEqual(["Rent", "Sales"]);
+    expect(await names({ type: "expense", include_archived: true })).toEqual(["Ads", "Rent"]);
+  });
+});
+
+describe("reports", () => {
+  const month = (m: string, category_type: string, total: number | string, fields: Row = {}): Row =>
+    ({ company_id: "ott", month: m, category: category_type, category_type, total, ...fields });
+
+  it("get_financial_summary adds up open accounts and this year", async () => {
+    const year = new Date().getUTCFullYear();
+    tables.financial_pl_summary = [
+      month(`${year}-01-01`, "income", "10000"), month(`${year}-02-01`, "expense", "-3000"), month(`${year}-02-01`, "expense", -500),
+      month(`${year - 1}-12-01`, "income", 77), month(`${year}-01-01`, "income", 88, { company_id: "other" }),
+    ];
+    expect(await run("get_financial_summary")).toMatchObject({ total_assets: 1200, ytd_income: 10000, ytd_expenses: 3500, ytd_net: 6500 });
+  });
+
+  it("get_pl_report shows expenses as positive amounts and takes them off the net", async () => {
+    tables.financial_pl_summary = [
+      month("2026-03-01", "income", "1500"), month("2026-03-01", "expense", "-300"), month("2026-04-01", "income", 9),
+    ];
+    const march = { from_date: "2026-03-01", to_date: "2026-03-31" };
+    expect(await run("get_pl_report", march)).toMatchObject({ total_income: 1500, total_expenses: 300, net: 1200 });
+    tables.financial_pl_summary = [];
+    expect(await run("get_pl_report", march)).toMatchObject({ total_income: 0, total_expenses: 0, net: 0 });
+    await expect(run("get_pl_report", { ...march, customer_id: "theirs" })).rejects.toThrow(/Customer not found/);
+    tables.customers[0].deleted_at = "2026-01-01";
+    await expect(run("get_pl_report", { ...march, customer_id: "acme" })).rejects.toThrow(/Customer not found/);
+  });
+});
+
+describe("financial access", () => {
+  const reads = ["list_transactions", "list_categories", "list_accounts", "get_pl_report", "get_financial_summary"];
+  const writes = ["add_transaction", "set_transaction_customer", "add_category", "add_account", "transfer_between_accounts"];
+
+  it.each([...reads, ...writes])("%s refuses a member without access", async (name) => {
+    setAccess("none");
+    expect(await run(name)).toMatchObject({ error: "permission_denied" });
+  });
+
+  it.each(writes)("%s refuses a member who can only read", async (name) => {
+    setAccess("read");
+    expect(await run(name)).toMatchObject({ error: "permission_denied" });
+  });
+});
+
+// Verifies bucketing, sign handling, and that the rollup totals reconcile to
+// the top-level totals.
 describe("rollupByCustomer — by-customer P&L reducer", () => {
   it("TC-F13: rows with the same customer_id sum into one entry", () => {
     const out = rollupByCustomer([

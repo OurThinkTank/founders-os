@@ -84,6 +84,7 @@ const CONTEXTUAL_FILES = [
   "tools/rss/feeds.ts",
   "tools/rss/items.ts",
   // Surfaces (fully migrated 2026-05-28)
+  "tools/surfaces/checkpoints.ts",
   "tools/surfaces/index.ts",
   // Tags (fully migrated 2026-05-28 alongside the validateTags helper refactor)
   "tools/tags/index.ts",

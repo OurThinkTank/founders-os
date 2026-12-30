@@ -1,169 +1,91 @@
 // ============================================================
-// Tests for task tool logic: parameter handling, defaults,
-// and boundary conditions. No real DB required.
+// Tests for the task tools, run against an in-memory database
 // ============================================================
-import { describe, it, expect } from "vitest";
+import { describe, it, expect, beforeEach } from "vitest";
+import type { Row } from "./helpers/fake-db.js";
+import { base, makeCtx, seedTables, task } from "./helpers/setup.js";
+import { taskTools } from "../tools/tasks/index.js";
 
-// ── Task status defaulting ───────────────────────────────────────────────────
+const ID = "11111111-1111-4111-8111-111111111111";
 
-describe("Task status logic", () => {
-  // Mirrors: effectiveStatus in create_task handler
-  const effectiveStatus = (
-    blocked_by_task_id: string | undefined,
-    status: string | undefined
-  ): string => {
-    return blocked_by_task_id && !status ? "blocked" : (status ?? "todo");
-  };
+let tables: Record<string, Row[]>;
+let ctx: any;
+const run = (name: string, params: Row = {}): Promise<any> => taskTools[name].handler(ctx, params);
 
-  it("TC-TSK01: no status and no blocker → defaults to 'todo'", () => {
-    expect(effectiveStatus(undefined, undefined)).toBe("todo");
+beforeEach(() => {
+  tables = seedTables();
+  ctx = makeCtx(tables);
+});
+
+describe("create_task", () => {
+  it("fills in the defaults", async () => {
+    const { task: created } = await run("create_task", { title: "Call Acme" });
+    expect(created).toMatchObject({
+      title: "Call Acme", status: "todo", priority: "medium", scope: "org", created_by: "vince", company_id: "ott",
+      due_date: null, tags: [], completed_at: null,
+    });
   });
 
-  it("TC-TSK02: blocked_by_task_id set with no status → auto-sets to 'blocked'", () => {
-    expect(effectiveStatus("some-uuid", undefined)).toBe("blocked");
+  it("keeps the values it is given", async () => {
+    const { task: created } = await run("create_task", { title: "T", status: "in_progress", priority: "urgent", due_date: "2026-03-01" });
+    expect(created).toMatchObject({ status: "in_progress", priority: "urgent", due_date: "2026-03-01" });
   });
 
-  it("TC-TSK03: explicit status overrides the auto-blocked default", () => {
-    // If caller sets status explicitly, honour it even with a blocker
-    expect(effectiveStatus("some-uuid", "todo")).toBe("todo");
+  it("dates a task that starts out done", async () => {
+    expect((await run("create_task", { title: "T", status: "done" })).task.completed_at).toBeTruthy();
   });
 
-  it("TC-TSK04: status=done is honoured even with a blocker set", () => {
-    expect(effectiveStatus("some-uuid", "done")).toBe("done");
+  it("asks for a status when there is a blocker, unless one is given", async () => {
+    tables.tasks = [task("blocker")];
+    const asked = await run("create_task", { title: "T", blocked_by_task_id: "blocker" });
+    expect(asked.conflict.options.map((o: Row) => o.value.status)).toEqual(["blocked", "todo"]);
+    expect(tables.tasks).toHaveLength(1);
+    expect((await run("create_task", { title: "T", blocked_by_task_id: "blocker", status: "todo" })).task)
+      .toMatchObject({ status: "todo", blocked_by_task_id: "blocker" });
   });
 
-  it("TC-TSK05: status without blocker is passed through unchanged", () => {
-    expect(effectiveStatus(undefined, "in_progress")).toBe("in_progress");
+  it("links the task to a customer", async () => {
+    const { task: created } = await run("create_task", { title: "T", links: [{ entity_type: "customer", entity_id: "acme" }] });
+    expect(tables.task_links).toMatchObject([{ task_id: created.id, entity_type: "customer", entity_id: "acme", company_id: "ott" }]);
   });
 });
 
-// ── Task priority defaults ────────────────────────────────────────────────────
+describe("due dates as input", () => {
+  const accepts = (tool: string, due_date: string) =>
+    taskTools[tool].parameters.safeParse({ title: "T", task_id: ID, due_date }).success;
 
-describe("Task priority defaults", () => {
-  const resolveP = (priority?: string) => priority ?? "medium";
-
-  it("TC-TSK06: no priority → defaults to 'medium'", () => {
-    expect(resolveP(undefined)).toBe("medium");
-  });
-
-  it("TC-TSK07: explicit priority is preserved", () => {
-    expect(resolveP("urgent")).toBe("urgent");
-    expect(resolveP("low")).toBe("low");
-  });
-});
-
-// ── Due date regex validation (from Zod schema) ──────────────────────────────
-
-describe("Due date format validation", () => {
-  const isDueDateValid = (s: string) => /^\d{4}-\d{2}-\d{2}$/.test(s);
-
-  it("TC-TSK08: valid ISO date passes", () => {
-    expect(isDueDateValid("2025-12-31")).toBe(true);
-  });
-
-  it("TC-TSK09: datetime string fails (extra time component)", () => {
-    expect(isDueDateValid("2025-12-31T00:00:00Z")).toBe(false);
-  });
-
-  it("TC-TSK10: US date format MM/DD/YYYY fails", () => {
-    expect(isDueDateValid("12/31/2025")).toBe(false);
-  });
-
-  it("TC-TSK11: empty string fails", () => {
-    expect(isDueDateValid("")).toBe(false);
-  });
-
-  it("TC-TSK12: partial date fails", () => {
-    expect(isDueDateValid("2025-12")).toBe(false);
+  it.each([
+    ["2026-12-31", true, true],
+    ["2026-12-31T00:00:00Z", false, false],
+    ["12/31/2026", false, false],
+    ["2026-12", false, false],
+    ["2026-5-21", false, false],
+    ["", false, true], // update_task uses "" to clear the date
+  ])("%j: create %s, update %s", (value, create, update) => {
+    expect(accepts("create_task", value)).toBe(create);
+    expect(accepts("update_task", value)).toBe(update);
   });
 });
 
-// ── update_task due_date clear semantics ─────────────────────────────────────
-// Mirrors the refined Zod schema on update_task: accepts YYYY-MM-DD or empty
-// string (empty string is the documented escape hatch the handler maps to
-// NULL). The original strict regex rejected "" before the handler ran, making
-// the documented behavior unreachable. Regression guard for that bug.
+describe("update_task", () => {
+  beforeEach(() => { tables.tasks = [task("t", { due_date: "2026-03-01" })]; });
 
-describe("update_task due_date clear semantics", () => {
-  const isUpdateDueDateValid = (s: string) =>
-    s === "" || /^\d{4}-\d{2}-\d{2}$/.test(s);
-
-  it("TC-TSK11b: empty string passes update_task schema (clear sentinel)", () => {
-    expect(isUpdateDueDateValid("")).toBe(true);
-  });
-
-  it("TC-TSK11c: valid ISO date still passes update_task schema", () => {
-    expect(isUpdateDueDateValid("2026-05-21")).toBe(true);
-  });
-
-  it("TC-TSK11d: malformed date still fails update_task schema", () => {
-    expect(isUpdateDueDateValid("not-a-date")).toBe(false);
-    expect(isUpdateDueDateValid("2026-5-21")).toBe(false);
-  });
-
-  // Mirrors the handler mapping at update_task: fields.due_date === "" → null
-  const resolveDueDateUpdate = (v: string | undefined): string | null | undefined => {
-    if (v === undefined) return undefined; // field not provided: don't update
-    return v === "" ? null : v;
-  };
-
-  it("TC-TSK11e: empty-string maps to null (clears the field)", () => {
-    expect(resolveDueDateUpdate("")).toBeNull();
-  });
-
-  it("TC-TSK11f: undefined leaves the field untouched", () => {
-    expect(resolveDueDateUpdate(undefined)).toBeUndefined();
-  });
-
-  it("TC-TSK11g: ISO date passes through unchanged", () => {
-    expect(resolveDueDateUpdate("2026-05-21")).toBe("2026-05-21");
+  it.each([
+    [{ due_date: "2026-05-21" }, "2026-05-21"],
+    [{ due_date: "" }, null],
+    [{ title: "New" }, "2026-03-01"],
+  ])("%j leaves the due date at %s", async (fields, expected) => {
+    await run("update_task", { task_id: "t", ...fields });
+    expect(tables.tasks[0].due_date).toBe(expected);
   });
 });
 
-// ── Scope filter construction ─────────────────────────────────────────────────
-
-describe("Scope OR filter string construction", () => {
-  // Mirrors the scopeOrFilter used throughout task handlers
-  const buildScopeFilter = (userId: string) =>
-    `scope.eq.org,and(scope.eq.personal,created_by.eq.${userId})`;
-
-  it("TC-TSK13: scope filter includes org clause", () => {
-    const f = buildScopeFilter("user123");
-    expect(f).toContain("scope.eq.org");
-  });
-
-  it("TC-TSK14: scope filter includes personal clause with user ID", () => {
-    const f = buildScopeFilter("user123");
-    expect(f).toContain("created_by.eq.user123");
-  });
-
-  it("TC-TSK15: scope filter format is correct PostgREST OR syntax", () => {
-    const f = buildScopeFilter("user123");
-    expect(f).toBe("scope.eq.org,and(scope.eq.personal,created_by.eq.user123)");
-  });
-});
-
-// ── Stuck list: days_stale calculation ──────────────────────────────────────
-
-describe("Days stale calculation", () => {
-  const daysStale = (updatedAt: string, now: Date): number =>
-    Math.floor((now.getTime() - new Date(updatedAt).getTime()) / 86_400_000);
-
-  it("TC-TSK19: task updated exactly 7 days ago → 7 days stale", () => {
-    const now = new Date("2025-03-15T12:00:00Z");
-    const updatedAt = "2025-03-08T12:00:00Z";
-    expect(daysStale(updatedAt, now)).toBe(7);
-  });
-
-  it("TC-TSK20: task updated today → 0 days stale", () => {
-    const now = new Date("2025-03-15T12:00:00Z");
-    const updatedAt = "2025-03-15T10:00:00Z";
-    expect(daysStale(updatedAt, now)).toBe(0);
-  });
-
-  it("TC-TSK21: floor truncates partial days correctly", () => {
-    const now = new Date("2025-03-15T12:00:00Z");
-    const updatedAt = "2025-03-08T13:00:00Z"; // 6 days 23 hours ago
-    expect(daysStale(updatedAt, now)).toBe(6); // floor, not round
+describe("who sees a task", () => {
+  it("shows team tasks and your own personal ones", async () => {
+    tables.tasks = [
+      task("org", { created_by: "ada" }), task("mine", { scope: "personal" }), task("hers", { scope: "personal", created_by: "ada" }),
+      { ...task("other-company"), company_id: "other" },
+    ];
+    expect((await run("list_tasks")).tasks.map((t: Row) => t.id).sort()).toEqual(["mine", "org"]);
   });
 });

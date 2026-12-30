@@ -6,7 +6,6 @@
 // Per-user, scoped to (company_id, user_id).
 // ============================================================
 
-import { z } from "zod";
 import type { ToolMap } from "../register.js";
 import type { ToolContext } from "../../types/context.js";
 import { getCachedItemByIndex } from "./cache.js";
@@ -142,14 +141,16 @@ export const bookmarkTools: ToolMap = {
     handler: async (ctx: ToolContext, { bookmark_id }: { bookmark_id: string }) => {
       const supabase = ctx.db;
 
-      const { error } = await supabase
+      const { data, error } = await supabase
         .from("feed_bookmarks")
         .delete()
         .eq("id", bookmark_id)
         .eq("company_id", ctx.companyId)
-        .eq("user_id", ctx.userId);
+        .eq("user_id", ctx.userId)
+        .select("id");
 
       if (error) throw new Error(`Failed to remove bookmark: ${error.message}`);
+      if (!data?.length) throw new Error("Bookmark not found.");
 
       return { success: true, message: "Bookmark removed." };
     },

@@ -31,3 +31,19 @@ export function sanitizeSearchQuery(raw: string, maxLen = 100): string {
     .slice(0, maxLen)                     // enforce length cap first
     .replace(/[^a-zA-Z0-9 @._\-]/g, ""); // strip unsafe characters
 }
+
+/**
+ * Splits a search into words that are safe inside an .or() ilike filter.
+ * Apostrophes and accented letters become "_", which matches any one
+ * character, so "O'Brien" also finds the curly form. A word with no plain
+ * letters or digits, such as a Japanese name, is kept as it is.
+ */
+export function searchWords(raw: string, maxLen = 100): string[] {
+  return raw
+    .slice(0, maxLen)
+    .normalize("NFC")
+    .replace(/[,()"\\%*]/g, "")
+    .split(/\s+/)
+    .map((word) => (/[a-z0-9]/i.test(word) ? word.replace(/[^\x20-\x7e]|'/gu, "_") : word))
+    .filter(Boolean);
+}

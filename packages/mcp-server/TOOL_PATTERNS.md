@@ -370,18 +370,18 @@ Use one of the shared sets in `core/src/tools/annotations.ts`:
 
 | Set | Use for | readOnly | destructive | idempotent | openWorld |
 |---|---|---|---|---|---|
-| `READ_ONLY` | `get_*`, `list_*`, `search_*`, `memory_recall`, `preview_tags`, diagnostic and meta tools | true | false | true | false |
+| `READ_ONLY` | `get_*`, `list_*`, `search_*`, `memory_recall`, `preview_tags`, `checkpoint`, diagnostic and meta tools | true | false | true | false |
 | `READ_ONLY_NETWORK` | Reads that fetch feed URLs: `get_feed_items`, `get_feed_briefing`, `read_feed_item` | true | false | true | true |
 | `DESTRUCTIVE` | `remove_*`, `purge_*`, `memory_forget`, `unsubscribe_feed`, `unlink_task`, `set_financial_access`, `set_member_owner` | false | true | true | false |
 | `EDIT` | `update_*`, `rename_tag`, `memory_update`, `restore_*`, `complete_task`, `assign_task`, `set_transaction_customer`, `pin_feed`, `unpin_feed` | false | false | true | false |
-| `ADDITIVE` | `add_*`, `create_*`, `log_interaction`, `memory_store`, `memory_summarize_and_store`, `bookmark_item`, `checkpoint`, `link_task`, `run_playbook` | false | false | false | false |
+| `ADDITIVE` | `add_*`, `create_*`, `log_interaction`, `memory_store`, `memory_summarize_and_store`, `bookmark_item`, `link_task`, `run_playbook` | false | false | false | false |
 | `NETWORK_WRITE` | `subscribe_feed`, `refresh_feeds`, `import_starter_feeds` | false | false | true | true |
 
 `transfer_between_accounts` is destructive and not idempotent, so it sets its four hints inline.
 
 **Soft deletes count as destructive.** A `remove_*` tool is `DESTRUCTIVE` even though `restore_item` can undo it.
 
-**Idempotent** means calling twice with the same arguments has no additional effect. **Open world** means the tool reaches outside the company database, for example fetching a feed URL.
+**Idempotent** means calling twice with the same arguments has no additional effect. **Open world** means the tool reaches outside the company database, for example fetching a feed URL. The MCP spec names a memory tool as a closed-world example, so the memory tools are not open world even though they call the embedding provider.
 
 `core/src/__tests__/tool-annotations.test.ts` registers every domain and checks that each tool sets all four hints, that `remove_*`, `purge_*` and `memory_forget` are destructive, that `get_*`, `list_*` and `search_*` are read-only, and that no tool is both read-only and destructive. `mcp-server/src/__tests__/tool-annotations.test.ts` checks the directly registered tools.
 
@@ -479,10 +479,13 @@ clients from retrying them in a loop.
 - `partial_match` - lookup returned multiple candidates
 - `validation_mismatch` - input contradicts itself (like date/day)
 
-**Resolution pattern:** Handlers accept an optional parameter (e.g.
-`force`, `force_mode`, `confirm`) that the AI passes on retry after the
-user picks an option. When this parameter is set, the conflict check is
-skipped and the operation proceeds.
+**Resolution pattern:** Handlers accept an optional `resolution` parameter
+(`confirm`, `cancel`, and `archive` for `remove_*` tools) that the AI passes
+on retry after the user picks an option. Use `cascade` for "apply to linked
+records too". `force`, `confirm`, `mode`, `propagate` and `clean_items` are
+deprecated aliases: keep them working, but do not add or describe them. Every
+option's `value` must hold parameters the tool really accepts, or name the
+other tool to call.
 
 See `src/tools/conflict.ts` for the full type definitions.
 

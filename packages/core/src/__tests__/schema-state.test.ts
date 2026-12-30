@@ -17,7 +17,7 @@
 // the schema is present and let that decide.
 // ============================================================
 
-import { describe, it, expect, beforeEach, afterEach } from "vitest";
+import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import {
   getSchemaState,
   getSchemaHint,
@@ -174,6 +174,19 @@ describe("getSchemaState - caching", () => {
     await getSchemaState(db);
     await getSchemaState(db);
     expect(calls).toHaveLength(1);
+  });
+
+  it("rechecks a healthy result after ten minutes", async () => {
+    vi.useFakeTimers();
+    try {
+      const { db, calls } = fakeDb({ meta: marker(EXPECTED_SCHEMA_VERSION + 1) });
+      await getSchemaState(db);
+      vi.advanceTimersByTime(11 * 60_000);
+      await getSchemaState(db);
+      expect(calls).toHaveLength(2);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("re-probes after the cache is reset, so a fixed database is picked up", async () => {

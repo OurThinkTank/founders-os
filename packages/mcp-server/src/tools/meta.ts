@@ -1,9 +1,8 @@
 // ============================================================
 // Founders OS — Meta Tools
 // ============================================================
-// get_usage_guide — on-demand reference guide covering all six
-//   domains (CRM, Tasks, Tags, Finance, Feeds, Memory), surfaces,
-//   search protocols, common workflows, and tips & gotchas.
+// get_usage_guide - on-demand reference guide covering every
+//   module, surfaces, search protocols, common workflows, and tips & gotchas.
 // show_capabilities — example prompts organized by domain.
 // list_demos — returns available interactive demo walkthroughs.
 //
@@ -29,18 +28,20 @@ const USAGE_GUIDE = `# Founders OS — Usage Guide
 
 ## Domain Overview
 
-Eight integrated modules:
+Integrated modules:
 
 1. **CRM** — pipeline management for customer organizations and their contacts
 2. **Tasks** — unified task management with entity linking, AI assignment, and dependencies
 3. **Tags** — managed tag registry with soft validation across tasks and customers
-4. **Finance** — double-entry bookkeeping across named accounts
-5. **Feeds** — RSS reader with category filtering and AI digest
+4. **Finance** - income, expenses, and transfers across named accounts
+5. **Feeds** - RSS reader with tags, bookmarks, and a headline briefing
 6. **Memory** — persistent notes scoped to org (team-wide) or personal (caller only)
 7. **Members** — team roster, owner management, onboarding and offboarding
-8. **Audit Log** — immutable history of sensitive actions across all domains
+8. **Projects** - project records anchored on a #tag, with task rollups
+9. **Playbooks** - reusable templates that create tasks and external actions
+10. **Audit Log and Trash** - immutable history of sensitive actions, and recovery of deleted records
 
-Plus **Surfaces** — four cross-domain read views for orientation and retrospectives
+Plus **Surfaces** - cross-domain read views for orientation, retrospectives, and checkpoints
 
 ---
 
@@ -51,14 +52,13 @@ Plus **Surfaces** — four cross-domain read views for orientation and retrospec
 ### Customer Types
 | Value | Meaning |
 |-------|---------|
-| not_set | Default/unclassified |
-| prospect | Early-stage potential customer |
-| lead | Qualified interest |
-| opportunity | Active deal |
-| customer | Paying customer |
+| client | Buys from you, or may in future |
 | partner | Strategic partner |
 | vendor | Supplier |
+| investor | Investor |
 | other | Catch-all |
+
+The type is the kind of relationship. Where a deal stands is the pipeline phase (\`customer_phase\`).
 
 ### Pipeline Phases
 Active: \`prospect\` → \`lead\` → \`opportunity\` → \`customer\` → \`renewal\`
@@ -91,13 +91,13 @@ get_dashboard — fastest CRM orientation
 get_entity_card(entity_type, entity_id) — bundles entity + open tasks + recent interactions + linked transactions in one call. Use this when you need the complete context for a decision. Use get_customer when you only need CRM-specific data (contacts list, pipeline phase).
 
 **Update customer details:**
-update_customer with customer_id + fields to change (organization_name, customer_type, phase, website, tags, notes)
+update_customer with customer_id + fields to change (organization_name, customer_type, customer_phase, website, tags, notes)
 
 **Update contact details:**
 update_contact with contact_id + fields to change (first_name, last_name, email, phone, role, is_primary)
 
-**Remove a contact:**
-remove_contact with contact_id
+**Remove a contact or a logged interaction:**
+remove_contact with contact_id, or remove_interaction with interaction_id
 
 ---
 
@@ -120,7 +120,7 @@ list_members — returns all members with owner status and financial access leve
 add_member with user_id (the value they'll set as FOUNDERS_OS_USER_ID) and optional display_name
 
 **Make someone an owner:**
-set_member_owner with target_user_id and is_owner: true — automatically grants write financial access
+set_member_owner with target_user_id and is_owner: true - automatically grants write financial access. The person must already be a member.
 
 **Demote an owner:**
 set_member_owner with is_owner: false — there must be at least one other owner remaining
@@ -129,7 +129,7 @@ set_member_owner with is_owner: false — there must be at least one other owner
 remove_member — deletes their company_members row; their historical data is preserved
 
 **Grant or adjust financial access:**
-set_financial_access (separate from owner status — a non-owner can have write financial access)
+set_financial_access (separate from owner status - a non-owner can have write financial access). It adds the person if they are not a member yet, so check the user_id.
 
 ---
 
@@ -157,7 +157,7 @@ setups are unaffected.
 **Management tools (owner-only):**
 - \`set_financial_access\` — grant or restrict a team member's access level
 - \`get_financial_access\` — check your own (or any user's) current level
-- \`get_audit_log\` — immutable history of every access change with before/after snapshot
+- \`get_audit_log\` - immutable history of sensitive actions with before/after snapshots
 
 Note: An owner cannot downgrade their own access to \`read\` or \`none\` if they
 are the last owner in the company — this would lock the org out of financial management.
@@ -181,7 +181,7 @@ list_accounts → list_categories → add_transaction (with account_id, category
 list_accounts → transfer_between_accounts (from_account_id, to_account_id, amount)
 
 **Set up a new account:**
-add_account with name and type ("checking" | "savings" | "credit_card" | "investment" | "other")
+add_account with name and an optional initial_balance
 
 **Set up a new category:**
 add_category with name and type ("income" | "expense")
@@ -204,12 +204,16 @@ get_audit_log — immutable log, filterable by action, actor, date range
 ### Audit Log Coverage
 The audit log captures sensitive actions system-wide, not just financial access changes.
 Use get_audit_log with the domain filter for targeted views:
-- domain: 'financial' — transactions added/deleted, accounts, categories
-- domain: 'crm' — customer archives, tag deletes
-- domain: 'memory' — org-scoped memory store and forget
-- domain: 'playbooks' — playbook runs with customer and task counts
+- domain: 'financial' - transactions, transfers, accounts, and categories added or removed
+- domain: 'crm' - customers, contacts, interactions, and tags removed
+- domain: 'tasks' - tasks removed
+- domain: 'projects' - projects removed
+- domain: 'memory' - org-scoped memory store, update, and forget
+- domain: 'playbooks' - playbook runs, and playbooks or steps removed
 - domain: 'access' — financial access grants and revocations
 - domain: 'members' — member add, promote, demote, remove
+
+"Removed" covers archiving, deleting, restoring, and purging.
 
 Any member can call get_audit_log with scope: 'mine' to see their own history.
 
@@ -217,33 +221,26 @@ Any member can call get_audit_log with scope: 'mine' to see their own history.
 
 ## Feeds
 
-RSS subscriptions with AI-friendly digest generation.
+RSS, Atom, and JSON Feed subscriptions. Items are fetched live. There is no unread tracking and no search across past items.
 
 ### Common Workflows
 
 **Morning briefing / catch-up:**
-get_feed_digest — grouped unread items, optimized for AI summary. Prefer this over list_feed_items for briefings.
+get_feed_briefing - headlines from pinned feeds only. Use pin_feed to choose which feeds appear.
 
-**Browse by topic:**
-get_feed_digest with a category filter
+**Browse the latest items, or one topic:**
+get_feed_items - a numbered list; pass tag or feed_id to narrow it
 
 **Read a specific article:**
-read_feed_item with the item ID — returns full content
-
-**Find past coverage:**
-search_feed_items with a query string
+get_feed_items → read_feed_item with feed_url and item_index (the number in the list)
 
 **Save for later:**
-toggle_bookmark on a feed item
+bookmark_item with feed_url and item_index; remove_bookmark to undo
 
 **Subscribe to a new feed:**
-subscribe_feed with a URL
-
-**Unread count only:**
-get_unread_summary — lightweight check without fetching all items
+subscribe_feed with a URL, optional tags, and pinned: true to include it in the briefing
 
 ### Tips
-- get_feed_digest is faster and better structured for AI summarization than list_feed_items
 - Bookmarked items persist across sessions; use list_bookmarks to review saved items
 - import_starter_feeds seeds a useful default set of feeds for a new user
 
@@ -264,9 +261,12 @@ Two scopes: \`"org"\` (visible to all team members) and \`"personal"\` (caller o
 
 ### Workflow
 1. memory_recall — check what's already known before storing
-2. memory_store — save a new key/value note
-3. memory_summarize_and_store — condense multiple related notes into one
-4. memory_forget — remove a specific memory by key
+2. memory_store - save a new note
+3. memory_summarize_and_store - save a session summary you have written; the text is stored as given
+4. memory_update - change an existing memory by its memory_id
+5. memory_forget - permanently delete a memory by its memory_id; there is no restore
+
+Only the creator of an org memory can update or delete it.
 
 ---
 
@@ -287,7 +287,7 @@ Assign tasks to \`@claude\` via create_task or assign_task. AI agents should alw
 Every task has exactly one \`assigned_to\`: the single accountable owner, the "one neck to grab." This is a deliberate design choice, not a missing feature. When responsibility is split across several names, tasks tend to fall through the cracks because no one owns the outcome. To involve more than one person, set the one owner and name the others in the description, or use \`@person\` tags for people you are waiting on. If a user asks why they cannot assign more than one person, explain it this way: it is intentional, and the workaround is to capture collaborators in the description rather than as co-owners.
 
 ### Task-to-Memory Bridge
-Set \`store_as_memory: true\` on complete_task to persist the completion note as an org-scoped memory. Great for capturing outcomes that matter beyond the task itself.
+Set \`store_as_memory: true\` on complete_task to persist the completion note as a memory (org-scoped for an org task, personal for a personal task). Great for capturing outcomes that matter beyond the task itself.
 
 ### Common Workflows
 
@@ -295,13 +295,13 @@ Set \`store_as_memory: true\` on complete_task to persist the completion note as
 create_task with title, due_date, priority, links: [{ entity_type, entity_id }]
 
 **Task depending on another:**
-create_task with blocked_by_task_id: UUID (auto-sets status to 'blocked')
+create_task with blocked_by_task_id: UUID and status: 'blocked' (without a status, the tool asks which one to use)
 
 **Link/unlink entities after creation:**
 link_task(task_id, entity_type, entity_id) — connect a task to a customer, contact, transaction, or memory
 unlink_task(task_id, entity_type, entity_id) — remove a link
 
-**Delete a task:**
+**Remove a task:**
 remove_task with task_id
 
 **Weekly review:**
@@ -309,6 +309,38 @@ get_weekly_retro — groups completed tasks by tag with completion notes
 
 **Find stuck work:**
 get_stuck_list — surfaces stale, blocked, and overdue tasks with triage suggestions
+
+---
+
+## Projects
+
+A project is a record anchored on a #tag. Tasks and customers belong to it by carrying that tag.
+
+**See active projects:**
+list_projects - with task counts; also flags # tags that have no project record
+
+**Start a project:**
+create_project with name - also creates its tag. Confirm with the user first.
+
+**Project detail:**
+get_project with project_id - tasks grouped by status, and tagged customers
+
+**Rename, complete, or archive:**
+update_project - asks before renaming a tag that is in use, or closing a project with open tasks
+
+---
+
+## Removing and Restoring
+
+Every remove_* tool, except remove_member and remove_bookmark, asks first. Show the user the options, then call it again with \`resolution\`: "confirm" (delete), "archive" (hide, where offered), or "cancel".
+
+Deleted records stay in the trash for 30 days, then are purged.
+
+- list_deleted - what is in the trash
+- restore_item - bring back a deleted or archived record; restore_items - bring back many deleted ones. Restoring a customer or playbook brings back what was deleted with it.
+- purge_item / purge_items - delete permanently before the 30 days are up
+
+memory_forget, remove_member, remove_bookmark, and unsubscribe_feed do not use the trash and cannot be restored.
 
 ---
 
@@ -327,8 +359,8 @@ Use consistent prefixes to create lightweight structure without new tables:
 1. list_tags — see what's registered
 2. preview_tags — check how tag names would be classified; returns the same validation warnings as tagging but registers nothing (read-only)
 3. create_tag — register a new tag with optional color and description
-4. rename_tag with propagate: true — rename across all tasks and customers
-5. remove_tag — remove a tag from the vocabulary. Use clean_items: true to also strip it from tasks/customers.
+4. rename_tag with cascade: true - rename across all tasks, customers, and financial records
+5. remove_tag - remove a tag from the vocabulary. Use cascade: true to also strip it from tasks, customers, and financial records.
 
 ### Validation behavior
 Tag validation runs on every create_task and update_task call. It returns structured warnings (each with a \`code\`, \`severity\`, \`suggestion\`) alongside the created/updated task. The tag is still saved - warnings never block.
@@ -387,7 +419,7 @@ list_playbook_runs(customer_id) → get_playbook_run(run_id) for full log
 1. Always call \`run_playbook\` with \`preflight_only: true\` first if the user hasn't confirmed connector availability.
 2. After a normal run, execute EVERY item in \`external_actions\` before reporting completion.
 3. If a connector is missing, create a native task using the step's \`fallback_task\` value and tag it \`[manual]\`.
-4. Never leave a run in "running" status — always execute external actions or create fallbacks.
+4. The run is marked complete or partial by the tool itself, before you execute the external actions. Always execute them or create fallbacks, and tell the user about any that failed.
 
 ---
 
@@ -396,12 +428,12 @@ list_playbook_runs(customer_id) → get_playbook_run(run_id) for full log
 Cross-domain read views and session bookends:
 
 - **get_session_start** — session orientation pointer. Returns today's date and a list of tools to call in parallel for a complete briefing. Does not fetch data itself - call the listed tools for the actual content.
-- **get_entity_card(entity_type, entity_id)** — complete picture of any entity: record + open tasks + recent interactions + linked transactions
+- **get_entity_card(entity_type, entity_id)** - complete picture of a customer, contact, or transaction: record + open tasks + recent interactions + linked transactions
 - **get_weekly_retro(week_offset)** — completed tasks grouped by first tag with completion notes. Set format='linkedin' for a ready-to-post draft.
 - **get_stuck_list(max_age_days)** — stuck, stale, blocked, and overdue tasks sorted by worst offenders. Each row includes days_stale and a suggested triage action.
 - **checkpoint(project)** — end-of-session bookend to get_session_start. Call when the user says "checkpoint" or "wrap up this session". Returns the ordered procedure (summarize, capture repo changes as commit links, store the record, propose task candidates, write the handoff doc), the exact memory_summarize_and_store call to make (kind="checkpoint", resolution="confirm"), and the previous checkpoint for continuity. The agent performs the steps; the tool writes nothing itself.
-- **get_project_history(project, kind)** — chronological timeline of a project's stored memories, newest-first. Defaults to kind='checkpoint'; pass kind='all' for every memory. The chronological companion to the semantic memory_recall.
-- **get_last_checkpoint(project, author, intent)** - retrieve your most recent checkpoint to show or resume. Pass project ONLY with resolvable context; omit it for a global, cross-project search (never infer one). author defaults to 'me' (your own thread), 'anyone' only on explicit team wording. intent 'show' (default) displays it; 'resume' picks up the work and returns a disambiguation conflict when the target is ambiguous. Read the user's verb to choose intent: "show me"/"what was" = show; "pick up"/"continue"/"resume" = resume.
+- **get_project_history(project, kind)** - chronological timeline of a project's stored memories, newest-first. Defaults to kind='checkpoint' and your own entries; pass kind='all' for every memory, author='anyone' for the team's. The chronological companion to the semantic memory_recall.
+- **get_last_checkpoint(project, author, intent)** - retrieve your most recent checkpoint to show or resume. Pass project ONLY with resolvable context; omit it for a global, cross-project search (never infer one). author defaults to 'me' (your own thread), 'anyone' only on explicit team wording. intent 'show' (default) displays it; 'resume' picks up the work and returns a disambiguation conflict when the target is ambiguous; retry with the checkpoint_id the user picks. Read the user's verb to choose intent: "show me"/"what was" = show; "pick up"/"continue"/"resume" = resume.
 - **show_capabilities** — example prompts and workflows organized by domain. Call this (or suggest it) when a user asks "what can you do?" or wants to explore features.
 
 ---
@@ -409,12 +441,12 @@ Cross-domain read views and session bookends:
 ## Tips & Gotchas
 
 - **UUIDs everywhere**: search/list tools return \`id\` — use that UUID for all follow-on operations
-- **Interactions are permanent** — no delete endpoint. Add a corrective note if needed.
+- **Interactions cannot be edited** - add a corrective note, or use remove_interaction and log it again
 - **get_session_start first** — returns which tools to call for a complete briefing. Fastest orientation when asked "what's going on" or "catch me up"
 - **Dates**: YYYY-MM-DD for task due dates; ISO 8601 for interaction timestamps
 - **Finance setup order**: create accounts -> create categories -> then add transactions
 - **Memory scope**: when in doubt, use \`"personal"\` to avoid polluting shared org memory
-- **Feeds vs training data**: for current news or recent events, call get_feed_digest rather than answering from training data
+- **Feeds vs training data**: for current news or recent events, call get_feed_items rather than answering from training data
 - **Tags auto-register**: new tags with no close matches are added to the registry automatically. You only get warnings when a tag looks like a typo of an existing one.
 - **Tag convention nudges**: the server checks tags against known contacts and prefix conventions. Surface "warning" severity to the user; handle "hint" severity quietly.
 
@@ -461,11 +493,11 @@ Here are example prompts you can try, organized by what you want to accomplish. 
 
 ## Feeds - Stay current on news and trends
 
-- "What's new in my feeds?" (morning briefing via digest)
-- "Search my feeds for anything about AI regulation"
+- "What's new in my feeds?"
+- "Show me the latest items from my AI feeds"
 - "Subscribe to this RSS feed: https://example.com/feed.xml"
 - "Bookmark that article about startup fundraising"
-- "How many unread items do I have?"
+- "Pin this feed to my morning briefing"
 
 ## Memory - Remember what matters
 
@@ -508,7 +540,7 @@ export function registerMetaTools(server: McpServer): void {
         openWorldHint: false,
       },
       description:
-        "Returns a detailed guide on how to use Founders OS - covering all six domains (CRM, Tasks, Tags, Finance, Feeds, Memory), surface tools, search protocols, common workflows, and tips. Call this when uncertain about how to approach a task.",
+        "Returns a detailed guide on how to use Founders OS - covering every module (CRM, Tasks, Projects, Playbooks, Tags, Finance, Feeds, Memory, Members), surface tools, search protocols, common workflows, and tips. Call this when uncertain about how to approach a task.",
       inputSchema: {},
     },
     async () => ({

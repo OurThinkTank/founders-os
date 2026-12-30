@@ -6,6 +6,9 @@ on:
 
 jobs:
   publish:
+    # `published` also fires for GitHub pre-releases, which would stage as
+    # `latest`. Those go through prerelease.yml instead.
+    if: ${{ !github.event.release.prerelease }}
     runs-on: ubuntu-latest
     env:
       FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
@@ -13,9 +16,9 @@ jobs:
       contents: read
       id-token: write
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: "24"
           registry-url: "https://registry.npmjs.org"
@@ -35,6 +38,9 @@ jobs:
 
       - name: Build
         run: npm run build
+
+      - name: Test
+        run: npm test
 
       # Trusted publishing (OIDC) + staged publishing: npm exchanges this job's
       # GitHub OIDC token (id-token: write above) for a short-lived token, so
@@ -87,13 +93,14 @@ jobs:
   # ship with a stale version stamp or an outdated inlined schema. build.js
   # has no dependencies (plain node), so no npm install is needed.
   setup-page:
+    needs: publish # skipped if publish fails or is skipped
     runs-on: ubuntu-latest
     permissions:
       contents: write # required to upload the release asset
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: "24"
 

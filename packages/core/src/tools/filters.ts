@@ -74,6 +74,26 @@ export function visibleTasks(
     .or(taskVisibilityFilter(ctx.userId));
 }
 
+// Fetches a row by id, or throws unless it is in the caller's company and
+// not in the trash. Use it before attaching a new record to a parent.
+export async function requireLiveRow(
+  ctx: Pick<ToolContext, "db" | "companyId">,
+  table: string,
+  id: string,
+  label: string,
+  columns = "id"
+): Promise<any> {
+  const { data, error } = await ctx.db
+    .from(table)
+    .select(columns)
+    .eq("id", id)
+    .eq("company_id", ctx.companyId)
+    .is("deleted_at", null)
+    .single();
+  if (error || !data) throw new Error(`${label} not found: ${error?.message ?? "no match"}`);
+  return data;
+}
+
 // Fetches one task by id when the caller can see it. Archived tasks are
 // included; soft-deleted tasks are not. Another user's personal task comes
 // back as an error, the same as a task that does not exist.

@@ -3,7 +3,7 @@
 // ============================================================
 // Founders OS — MCP Server (stdio)
 // ============================================================
-// Entry point for the @founders-os/mcp npm package. AI tools
+// Entry point for the @ourthinktank/founders-os npm package. AI tools
 // like Claude Desktop and Claude Code launch this as a
 // subprocess and communicate over stdin/stdout using the MCP
 // protocol.
@@ -13,7 +13,7 @@
 //     "mcpServers": {
 //       "founders-os": {
 //         "command": "npx",
-//         "args": ["-y", "@founders-os/mcp"],
+//         "args": ["-y", "@ourthinktank/founders-os"],
 //         "env": {
 //           "SUPABASE_URL": "https://your-project.supabase.co",
 //           "SUPABASE_SECRET_KEY": "sb_secret_..."
@@ -23,6 +23,7 @@
 //   }
 // ============================================================
 
+import "./node-version.js"; // must stay first
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { readFile } from "node:fs/promises";
@@ -124,8 +125,8 @@ fallback for runtimes without AskUserQuestion, not the default. Any moment
 you would otherwise write "1. ..." "2. ..." "3. ..." as a multi-option
 prompt in your reply is a moment for the interactive chooser.
 
-FIRST RUN: If get_session_start or get_task_summary returns first_run: true
-(or the response includes a _hint field), this is a fresh install with no data.
+FIRST RUN: If get_task_summary returns first_run: true (or a list or search
+tool returns a _hint field), this is a fresh install with no data.
 Offer the user a guided walkthrough instead of presenting empty data. Walk them
 through adding their first customer and first task. Keep it conversational -
 don't dump everything at once.
@@ -134,7 +135,7 @@ DOMAINS:
 - CRM: customers (organizations), contacts (people within orgs), interactions
 - Tasks: unified task management with personal/org scope, entity linking, and AI assignment
 - Finance: accounts, transactions, P&L reporting
-- Feeds: RSS/news subscriptions, feed items, bookmarks, digest
+- Feeds: RSS/news subscriptions, feed items, bookmarks, headline briefing
 - Memory: persistent notes scoped to org (team-wide) or personal (caller only)
 
 SEARCH FIRST: Always call search_customers before add_customer. Always call
@@ -154,7 +155,7 @@ Assign tasks to '@claude' (or self-assign) using create_task or assign_task.
 Always call complete_task with a completion_note when finishing AI-assigned work.
 Tasks can depend on other tasks via blocked_by_task_id - completing a blocker
 surfaces newly unblocked tasks. Use store_as_memory=true on complete_task to
-persist important completions as org-scoped memories.
+persist important completions as memories (org-scoped for org tasks).
 
 TAGS: Apply prefixes based on conversational context when creating tags:
   - #project for projects, initiatives, deals (e.g. #acme-proposal, #v0.5)
@@ -175,8 +176,8 @@ Build playbooks with create_playbook + add_playbook_step. All step text supports
 {{customer.name}}, {{customer.slug}}, {{contact.primary.name}}, {{playbook.start_date}},
 {{playbook.start_date+Nd}}, and {{playbook.start_year}} placeholders.
 
-SURFACES: Call get_session_start at session open for full orientation across all
-domains. Use get_entity_card for a complete picture of any customer, contact, or
+SURFACES: Call get_session_start at session open. It returns the list of tools to
+call for a full briefing, not the data itself. Use get_entity_card for a complete picture of any customer, contact, or
 transaction. get_weekly_retro for completed-task reviews. get_stuck_list for stuck work.
 get_project_history for a project's chronological checkpoint timeline.
 get_last_checkpoint to show or resume the caller's most recent checkpoint
@@ -207,8 +208,8 @@ named teammate) - "we"/"us" said to you mean you plus the agent and stay "me".
 Read the verb for intent: "show me"/"what is"/"what was" DISPLAY the checkpoint
 (intent="show", the default) and never resume; "pick up from"/"continue"/"resume"/
 "where do I start" RESUME it (intent="resume"). On resume into a genuinely
-ambiguous target the tool returns a conflict to disambiguate - present the choices
-and do not auto-pick.
+ambiguous target the tool returns a conflict to disambiguate - present the choices,
+do not auto-pick, and retry with the checkpoint_id the user picked.
 
 MEMORY: Recalled memories can go stale as the world changes, so a stored memory
 may conflict with what you now observe. When that happens, do not blindly trust

@@ -15,12 +15,12 @@
 //      migration file, when one exists.
 //
 // The number continues the pre-launch internal migration sequence:
-// 37 means "consolidated through internal migration 037". The first
-// public migration will be 038 and bumps this to 38.
+// 38 means migration 038 has been applied, or the database was set up
+// from a setup.sql that includes it.
 //
 // get_version compares this against the database's marker and tells
 // self-hosted users exactly which migration files they still need
 // to run after updating the connector.
 // ============================================================
 
-export const EXPECTED_SCHEMA_VERSION = 37;
+export const EXPECTED_SCHEMA_VERSION = 38;

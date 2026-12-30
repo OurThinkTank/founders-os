@@ -17,7 +17,6 @@ import { fileURLToPath } from "node:url";
 import { dirname, resolve } from "node:path";
 import {
   RENDERING_CONTRACT_VERSION,
-  EXPECTED_SCHEMA_VERSION,
   getSchemaState,
 } from "@ourthinktank/founders-os-core";
 import type { ToolContext } from "@ourthinktank/founders-os-core";

@@ -1,502 +1,262 @@
 // ============================================================
-// Tests for Playbooks tool logic: placeholder resolution,
-// connector requirements, due date offsets, run status, and
-// step ordering. No real DB required.
+// Tests for the playbook tools, run against an in-memory database
 // ============================================================
-import { describe, it, expect } from "vitest";
+import { describe, it, expect, beforeEach } from "vitest";
+import type { Row } from "./helpers/fake-db.js";
+import { base, failOn, makeCtx, seedTables } from "./helpers/setup.js";
+import { playbookTools } from "../tools/playbooks/index.js";
+import { restoreTools } from "../tools/restore.js";
 
-// ── toSlug ───────────────────────────────────────────────────────────────────
-// Mirrors: toSlug() in tools/playbooks/index.ts
+const PB = "11111111-1111-4111-8111-111111111111";
 
-const toSlug = (name: string): string =>
-  name
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, "-")
-    .replace(/^-+|-+$/g, "");
+let tables: Record<string, Row[]>;
+let ctx: any;
+const run = (name: string, params: Row = {}): Promise<any> => playbookTools[name].handler(ctx, params);
 
-describe("toSlug", () => {
-  it("TC-PB01: lowercases and hyphenates a normal org name", () => {
-    expect(toSlug("Acme Corp")).toBe("acme-corp");
+const step = (id: string, fields: Row = {}): Row => ({
+  id, playbook_id: PB, order_index: 1, type: "native_task", title: id, description: null, assignee: null, due_offset: null,
+  priority: "medium", connector: null, action: null, params: null, fallback_task: null, archived: false, deleted_at: null, ...fields,
+});
+const external = (id: string, connector: string | null, fields: Row = {}): Row =>
+  step(id, { type: "external_action", connector, action: "send", ...fields });
+
+beforeEach(() => {
+  tables = seedTables();
+  tables.customers[0].organization_name = "Bobo the Clown Ltd";
+  tables.contacts = [{
+    ...base, id: "c1", customer_id: "acme", first_name: "Bobo", last_name: "Jr", email: "bobo@example.com", is_primary: true, is_active: true,
+  }];
+  tables.playbooks = [
+    { ...base, id: PB, name: "New deal", slug: "new-deal", archived: false },
+    { ...base, id: "theirs", company_id: "other", name: "Theirs", slug: "theirs", archived: false },
+  ];
+  tables.playbook_steps = [step("their-step", { playbook_id: "theirs" })];
+  ctx = makeCtx(tables);
+});
+
+describe("run_playbook placeholders", () => {
+  /** Runs one step and returns the title of the task it made. */
+  const title = async (template: string, start_date = "2026-05-01") => {
+    tables.playbook_steps = [step("s", { title: template })];
+    return (await run("run_playbook", { playbook_id: PB, customer_id: "acme", start_date })).tasks_created[0].title;
+  };
+
+  it.each([
+    ["{{customer.name}} and {{customer.name}}", "Bobo the Clown Ltd and Bobo the Clown Ltd"],
+    ["{{customer.slug}}-{{playbook.start_year}}", "bobo-the-clown-ltd-2026"],
+    ["{{contact.primary.name}} <{{contact.primary.email}}>", "Bobo Jr <bobo@example.com>"],
+    ["{{playbook.start_date}}", "2026-05-01"],
+    ["{{playbook.start_date+0d}} to {{playbook.start_date+30d}}", "2026-05-01 to 2026-05-31"],
+    ["Send proposal", "Send proposal"],
+    ["{{unknown.field}} test", "{{unknown.field}} test"],
+  ])("fills in %s", async (template, expected) => {
+    expect(await title(template)).toBe(expected);
   });
 
-  it("TC-PB02: strips leading and trailing hyphens", () => {
-    expect(toSlug("  Weird Name  ")).toBe("weird-name");
+  it.each([
+    ["2026-01-29", 5, "2026-02-03"],
+    ["2026-12-28", 7, "2027-01-04"],
+    ["2028-02-28", 1, "2028-02-29"],
+    ["2026-02-28", 1, "2026-03-01"],
+  ])("%s plus %i days is %s", async (start, days, expected) => {
+    expect(await title(`{{playbook.start_date+${days}d}}`, start)).toBe(expected);
   });
 
-  it("TC-PB03: collapses multiple special characters into a single hyphen", () => {
-    expect(toSlug("Bobo the Clown Ltd")).toBe("bobo-the-clown-ltd");
+  it.each(["A$$B", "Cash $& Carry", "$1 Store", "It$'s", "Ca$`h"])("keeps the name %s as written", async (name) => {
+    tables.customers[0].organization_name = name;
+    Object.assign(tables.contacts[0], { first_name: name, last_name: "X", email: name });
+    expect(await title("{{customer.name}}|{{contact.primary.name}}|{{contact.primary.email}}")).toBe(`${name}|${name} X|${name}`);
   });
 
-  it("TC-PB04: strips non-alphanumeric characters", () => {
-    expect(toSlug("O'Brien & Sons, LLC.")).toBe("o-brien-sons-llc");
+  it.each([
+    ["O'Brien & Sons, Inc.", "o-brien-sons-inc"],
+    ["  --Acme--  ", "acme"],
+    ["ACME 2000", "acme-2000"],
+  ])("makes a slug from %s", async (name, slug) => {
+    tables.customers[0].organization_name = name;
+    expect(await title("{{customer.slug}}")).toBe(slug);
   });
 
-  it("TC-PB05: handles an already-clean slug unchanged", () => {
-    expect(toSlug("new-deal")).toBe("new-deal");
+  it("leaves the contact blank when there is no primary contact", async () => {
+    tables.contacts = [];
+    expect(await title("Call {{contact.primary.name}}.")).toBe("Call .");
   });
 
-  it("TC-PB06: numbers are preserved", () => {
-    expect(toSlug("Client 42 Inc")).toBe("client-42-inc");
+  it("fills in nested action params and leaves other values alone", async () => {
+    tables.playbook_steps = [external("s", "github", {
+      params: { repo: { name: "{{customer.slug}}" }, people: ["{{contact.primary.name}}"], private: true, count: 42, none: null },
+      fallback_task: "Create a repo for {{customer.name}}",
+    })];
+    const { external_actions } = await run("run_playbook", { playbook_id: PB, customer_id: "acme", start_date: "2026-05-01" });
+    expect(external_actions[0]).toMatchObject({
+      params: { repo: { name: "bobo-the-clown-ltd" }, people: ["Bobo Jr"], private: true, count: 42, none: null },
+      fallback_task: "Create a repo for Bobo the Clown Ltd",
+    });
   });
 });
 
-// ── addDays ──────────────────────────────────────────────────────────────────
-// Mirrors: addDays() in tools/playbooks/index.ts
+describe("run_playbook", () => {
+  const start = { playbook_id: "new-deal", start_date: "2026-05-01" };
 
-const addDays = (dateStr: string, days: number): string => {
-  const d = new Date(dateStr + "T00:00:00Z");
-  d.setUTCDate(d.getUTCDate() + days);
-  return d.toISOString().slice(0, 10);
-};
-
-describe("addDays", () => {
-  it("TC-PB07: zero offset returns the same date", () => {
-    expect(addDays("2026-05-01", 0)).toBe("2026-05-01");
+  it("creates the tasks in step order, with due dates counted from the start", async () => {
+    tables.playbook_steps = [
+      step("last", { order_index: 100 }),
+      step("first", { order_index: 1, due_offset: 0, assignee: "@claude", priority: "high" }),
+      step("second", { order_index: 10, due_offset: 16 }),
+      step("hidden", { archived: true }),
+      step("trashed", { deleted_at: "2026-01-01" }),
+    ];
+    const result = await run("run_playbook", { ...start, customer_id: "acme" });
+    expect(tables.tasks.map((t) => [t.title, t.due_date])).toEqual([["first", "2026-05-01"], ["second", "2026-05-17"], ["last", null]]);
+    expect(tables.tasks[0]).toMatchObject({ company_id: "ott", assigned_to: "@claude", priority: "high", status: "todo", created_by: "vince" });
+    expect(tables.task_links.map((l) => l.entity_id)).toEqual(["acme", "acme", "acme"]);
+    expect(result).toMatchObject({ success: true, status: "complete", tasks_created_count: 3, has_errors: false });
+    expect(tables.playbook_runs[0]).toMatchObject({ status: "complete", customer_id: "acme", started_by: "vince" });
   });
 
-  it("TC-PB08: positive offset advances the date correctly", () => {
-    expect(addDays("2026-05-01", 3)).toBe("2026-05-04");
+  it("is still complete when it hands over external actions", async () => {
+    tables.playbook_steps = [external("post", "slack")];
+    expect(await run("run_playbook", start)).toMatchObject({ status: "complete", external_actions_count: 1, tasks_created_count: 0 });
   });
 
-  it("TC-PB09: offset crossing a month boundary rolls over correctly", () => {
-    expect(addDays("2026-01-29", 5)).toBe("2026-02-03");
+  it("is partial when a step fails", async () => {
+    tables.playbook_steps = [step("a"), external("post", "slack", { order_index: 2 })];
+    failOn(ctx, "tasks", "insert");
+    const result = await run("run_playbook", start);
+    expect(result).toMatchObject({ status: "partial", has_errors: true, tasks_created_count: 0, external_actions_count: 1 });
+    expect(result.execution_log[0]).toMatchObject({ outcome: "error", error: "timeout" });
+    expect(tables.playbook_runs[0].status).toBe("partial");
   });
 
-  it("TC-PB10: offset crossing a year boundary rolls over correctly", () => {
-    expect(addDays("2026-12-28", 7)).toBe("2027-01-04");
+  it("only describes the run in preflight", async () => {
+    tables.playbook_steps = [step("a"), external("post", "slack", { order_index: 2 })];
+    const result = await run("run_playbook", { ...start, preflight_only: true });
+    expect(result).toMatchObject({ preflight: true, total_steps: 2, native_task_count: 1, external_action_count: 1 });
+    expect(tables.tasks).toEqual([]);
+    expect(tables.playbook_runs).toEqual([]);
   });
 
-  it("TC-PB11: large offset (30 days) is handled correctly", () => {
-    expect(addDays("2026-05-01", 30)).toBe("2026-05-31");
-  });
-
-  it("TC-PB12: works correctly in a leap year", () => {
-    expect(addDays("2028-02-28", 1)).toBe("2028-02-29");
-    expect(addDays("2028-02-28", 2)).toBe("2028-03-01");
-  });
-
-  it("TC-PB13: non-leap year Feb 28 +1 goes to Mar 1", () => {
-    expect(addDays("2026-02-28", 1)).toBe("2026-03-01");
+  it("does not run another company's playbook, or one with no steps", async () => {
+    await expect(run("run_playbook", { ...start, playbook_id: "theirs" })).rejects.toThrow(/Playbook not found/);
+    expect(await run("run_playbook", start)).toMatchObject({ success: false });
   });
 });
 
-// ── resolvePlaceholders ──────────────────────────────────────────────────────
-// Mirrors: resolvePlaceholders() in tools/playbooks/index.ts
+describe("editing playbooks", () => {
+  it("creates one", async () => {
+    await run("create_playbook", { name: "Onboarding", slug: "onboarding" });
+    expect(tables.playbooks.at(-1)).toMatchObject({ company_id: "ott", name: "Onboarding", slug: "onboarding", description: null });
+  });
 
-interface PlaceholderContext {
-  customerName: string;
-  customerSlug: string;
-  primaryContactName: string;
-  primaryContactEmail: string;
-  startDate: string;
-}
+  it("updates only the fields given, and only its own company's", async () => {
+    await run("update_playbook", { playbook_id: "new-deal", name: "Renamed" });
+    expect(tables.playbooks[0]).toMatchObject({ name: "Renamed", slug: "new-deal" });
+    await expect(run("update_playbook", { playbook_id: "theirs", name: "X" })).rejects.toThrow(/Playbook not found/);
+    expect(tables.playbooks[1].name).toBe("Theirs");
+  });
 
-const resolvePlaceholders = (template: string, ctx: PlaceholderContext): string =>
-  template
-    .replace(/\{\{customer\.name\}\}/g, ctx.customerName)
-    .replace(/\{\{customer\.slug\}\}/g, ctx.customerSlug)
-    .replace(/\{\{contact\.primary\.name\}\}/g, ctx.primaryContactName)
-    .replace(/\{\{contact\.primary\.email\}\}/g, ctx.primaryContactEmail)
-    .replace(/\{\{playbook\.start_date\}\}/g, ctx.startDate)
-    .replace(/\{\{playbook\.start_year\}\}/g, ctx.startDate.slice(0, 4))
-    .replace(/\{\{playbook\.start_date\+(\d+)d\}\}/g, (_, n: string) =>
-      addDays(ctx.startDate, parseInt(n, 10))
+  it("adds a step", async () => {
+    const id = { playbook_id: PB, order_index: 1, type: "native_task", title: "Call" };
+    await run("add_playbook_step", { ...id, assigned_to: "@claude", due_offset: 0 });
+    expect(tables.playbook_steps.at(-1)).toMatchObject({ playbook_id: PB, title: "Call", assignee: "@claude", due_offset: 0, priority: "medium" });
+    await expect(run("add_playbook_step", { ...id, playbook_id: "theirs" })).rejects.toThrow(/not found/);
+    expect(tables.playbook_steps).toHaveLength(2);
+  });
+
+  it("updates a step, and clears fields with the documented values", async () => {
+    tables.playbook_steps.push(step("s", { assignee: "vince", due_offset: 3, connector: "slack" }));
+    await run("update_playbook_step", { step_id: "s", title: "New", assigned_to: "", due_offset: -1 });
+    expect(tables.playbook_steps[1]).toMatchObject({ title: "New", assignee: null, due_offset: null, connector: "slack" });
+  });
+
+  it("does not touch another company's step", async () => {
+    await expect(run("update_playbook_step", { step_id: "their-step", title: "X" })).rejects.toThrow(/Access denied/);
+    await expect(run("remove_playbook_step", { step_id: "their-step", mode: "delete" })).rejects.toThrow(/Access denied/);
+    expect(tables.playbook_steps[0]).toMatchObject({ title: "their-step", deleted_at: null });
+  });
+
+  it("asks before it removes a step, then hides or deletes it", async () => {
+    tables.playbook_steps.push(step("a"), step("b"));
+    expect(await run("remove_playbook_step", { step_id: "a" })).toHaveProperty("conflict");
+    expect(tables.playbook_steps[1]).toMatchObject({ archived: false, deleted_at: null });
+    await run("remove_playbook_step", { step_id: "a", mode: "archive" });
+    await run("remove_playbook_step", { step_id: "b", mode: "delete" });
+    expect(tables.playbook_steps[1]).toMatchObject({ archived: true, deleted_at: null });
+    expect(tables.playbook_steps[2].deleted_at).toBeTruthy();
+  });
+});
+
+describe("removing and restoring a playbook", () => {
+  beforeEach(() => { tables.playbook_steps = [step("kept"), step("removed-earlier", { deleted_at: "2026-01-01T00:00:00Z" })]; });
+
+  it("brings back only the steps deleted with it", async () => {
+    expect(await run("remove_playbook", { playbook_id: PB })).toHaveProperty("conflict");
+    await run("remove_playbook", { playbook_id: PB, mode: "delete" });
+    expect(tables.playbooks[0].deleted_at).toBeTruthy();
+    expect(tables.playbook_steps[0].deleted_at).toBe(tables.playbooks[0].deleted_at);
+    expect(tables.playbook_steps[1].deleted_at).toBe("2026-01-01T00:00:00Z");
+
+    await restoreTools.restore_item.handler(ctx, { entity_type: "playbook", entity_id: PB });
+    expect(tables.playbooks[0].deleted_at).toBeNull();
+    expect(tables.playbook_steps.map((s) => s.deleted_at)).toEqual([null, "2026-01-01T00:00:00Z"]);
+  });
+
+  it("reports steps it could not delete", async () => {
+    failOn(ctx, "playbook_steps", "update");
+    await expect(run("remove_playbook", { playbook_id: PB, mode: "delete" })).rejects.toThrow(/steps were not: timeout/);
+  });
+});
+
+describe("reading playbooks", () => {
+  it("lists its own live playbooks with the number of steps a run would use", async () => {
+    tables.playbooks.push(
+      { ...base, id: "b", name: "Archived", slug: "archived", archived: true },
+      { ...base, id: "a", name: "A first", slug: "a", archived: false },
     );
-
-const baseCtx: PlaceholderContext = {
-  customerName: "Bobo the Clown Ltd",
-  customerSlug: "bobo-the-clown-ltd",
-  primaryContactName: "Bobo Jr",
-  primaryContactEmail: "bobo.jr@bobotheclown.example.com",
-  startDate: "2026-05-01",
-};
-
-describe("resolvePlaceholders — customer fields", () => {
-  it("TC-PB14: {{customer.name}} resolves to organization name", () => {
-    expect(resolvePlaceholders("Hello {{customer.name}}", baseCtx))
-      .toBe("Hello Bobo the Clown Ltd");
+    tables.playbook_steps = [step("1"), step("2"), step("3", { archived: true }), step("4", { deleted_at: "2026-01-01" })];
+    const list = async (params = {}) => (await run("list_playbooks", params)).playbooks.map((p: Row) => [p.name, p.step_count]);
+    expect(await list()).toEqual([["A first", 0], ["New deal", 2]]);
+    expect(await list({ include_archived: true })).toEqual([["A first", 0], ["Archived", 0], ["New deal", 2]]);
   });
 
-  it("TC-PB15: {{customer.slug}} resolves to slug", () => {
-    expect(resolvePlaceholders("repo: {{customer.slug}}-2026", baseCtx))
-      .toBe("repo: bobo-the-clown-ltd-2026");
+  it("does not report 0 steps when they could not be read", async () => {
+    failOn(ctx, "playbook_steps");
+    await expect(run("list_playbooks")).rejects.toThrow(/timeout/);
   });
 
-  it("TC-PB16: all customer.name occurrences are replaced (global replace)", () => {
-    const result = resolvePlaceholders(
-      "{{customer.name}} — follow up with {{customer.name}}",
-      baseCtx
-    );
-    expect(result).toBe("Bobo the Clown Ltd — follow up with Bobo the Clown Ltd");
-  });
-});
-
-describe("resolvePlaceholders — contact fields", () => {
-  it("TC-PB17: {{contact.primary.name}} resolves to full name", () => {
-    expect(resolvePlaceholders("Intro call with {{contact.primary.name}}", baseCtx))
-      .toBe("Intro call with Bobo Jr");
-  });
-
-  it("TC-PB18: {{contact.primary.email}} resolves to email address", () => {
-    expect(resolvePlaceholders("Send to {{contact.primary.email}}", baseCtx))
-      .toBe("Send to bobo.jr@bobotheclown.example.com");
-  });
-});
-
-describe("resolvePlaceholders — date fields", () => {
-  it("TC-PB19: {{playbook.start_date}} resolves to anchor date", () => {
-    expect(resolvePlaceholders("Kickoff: {{playbook.start_date}}", baseCtx))
-      .toBe("Kickoff: 2026-05-01");
-  });
-
-  it("TC-PB20: {{playbook.start_year}} resolves to 4-digit year", () => {
-    expect(resolvePlaceholders("{{customer.slug}}-{{playbook.start_year}}", baseCtx))
-      .toBe("bobo-the-clown-ltd-2026");
-  });
-
-  it("TC-PB21: {{playbook.start_date+3d}} resolves to start + 3 days", () => {
-    expect(resolvePlaceholders("Due: {{playbook.start_date+3d}}", baseCtx))
-      .toBe("Due: 2026-05-04");
-  });
-
-  it("TC-PB22: {{playbook.start_date+0d}} resolves to the same day", () => {
-    expect(resolvePlaceholders("{{playbook.start_date+0d}}", baseCtx))
-      .toBe("2026-05-01");
-  });
-
-  it("TC-PB23: multiple date offsets in one string resolve independently", () => {
-    const result = resolvePlaceholders(
-      "Start: {{playbook.start_date+1d}}, End: {{playbook.start_date+10d}}",
-      baseCtx
-    );
-    expect(result).toBe("Start: 2026-05-02, End: 2026-05-11");
-  });
-
-  it("TC-PB24: large day offset (30d) resolves correctly", () => {
-    expect(resolvePlaceholders("{{playbook.start_date+30d}}", baseCtx))
-      .toBe("2026-05-31");
-  });
-});
-
-describe("resolvePlaceholders — edge cases", () => {
-  it("TC-PB25: template with no placeholders is returned unchanged", () => {
-    expect(resolvePlaceholders("Send proposal", baseCtx))
-      .toBe("Send proposal");
-  });
-
-  it("TC-PB26: empty template resolves to empty string", () => {
-    expect(resolvePlaceholders("", baseCtx)).toBe("");
-  });
-
-  it("TC-PB27: unknown placeholder is left in the string verbatim", () => {
-    expect(resolvePlaceholders("{{unknown.field}} test", baseCtx))
-      .toBe("{{unknown.field}} test");
-  });
-
-  it("TC-PB28: empty customer name produces an empty replacement", () => {
-    const ctx = { ...baseCtx, customerName: "" };
-    expect(resolvePlaceholders("Hello {{customer.name}}", ctx))
-      .toBe("Hello ");
-  });
-
-  it("TC-PB29: placeholders in mixed content resolve correctly", () => {
-    const result = resolvePlaceholders(
-      "Send intro to {{contact.primary.name}} at {{customer.name}} — due {{playbook.start_date+2d}}",
-      baseCtx
-    );
-    expect(result).toBe(
-      "Send intro to Bobo Jr at Bobo the Clown Ltd — due 2026-05-03"
-    );
-  });
-});
-
-// ── resolveJsonPlaceholders ──────────────────────────────────────────────────
-// Mirrors: resolveJsonPlaceholders() in tools/playbooks/index.ts
-
-const resolveJsonPlaceholders = (obj: unknown, ctx: PlaceholderContext): unknown => {
-  if (typeof obj === "string") return resolvePlaceholders(obj, ctx);
-  if (Array.isArray(obj)) return obj.map((v) => resolveJsonPlaceholders(v, ctx));
-  if (obj !== null && typeof obj === "object") {
-    const out: Record<string, unknown> = {};
-    for (const [k, v] of Object.entries(obj as Record<string, unknown>)) {
-      out[k] = resolveJsonPlaceholders(v, ctx);
-    }
-    return out;
-  }
-  return obj;
-};
-
-describe("resolveJsonPlaceholders", () => {
-  it("TC-PB30: resolves placeholders in a flat object", () => {
-    const result = resolveJsonPlaceholders(
-      { name: "{{customer.slug}}-2026", private: true },
-      baseCtx
-    ) as Record<string, unknown>;
-    expect(result.name).toBe("bobo-the-clown-ltd-2026");
-    expect(result.private).toBe(true);
-  });
-
-  it("TC-PB31: resolves placeholders in nested objects recursively", () => {
-    const result = resolveJsonPlaceholders(
-      { repo: { name: "{{customer.slug}}", owner: "ourthinktank" } },
-      baseCtx
-    ) as Record<string, unknown>;
-    const repo = result.repo as Record<string, unknown>;
-    expect(repo.name).toBe("bobo-the-clown-ltd");
-    expect(repo.owner).toBe("ourthinktank");
-  });
-
-  it("TC-PB32: resolves placeholders in array elements", () => {
-    const result = resolveJsonPlaceholders(
-      ["{{customer.name}}", "{{contact.primary.name}}"],
-      baseCtx
-    ) as string[];
-    expect(result).toEqual(["Bobo the Clown Ltd", "Bobo Jr"]);
-  });
-
-  it("TC-PB33: non-string primitives pass through unchanged", () => {
-    const result = resolveJsonPlaceholders(
-      { count: 42, active: false, value: null },
-      baseCtx
-    ) as Record<string, unknown>;
-    expect(result.count).toBe(42);
-    expect(result.active).toBe(false);
-    expect(result.value).toBeNull();
-  });
-
-  it("TC-PB34: null input returns null", () => {
-    expect(resolveJsonPlaceholders(null, baseCtx)).toBeNull();
-  });
-});
-
-// ── buildConnectorRequirements ───────────────────────────────────────────────
-// Mirrors: buildConnectorRequirements() in tools/playbooks/index.ts
-
-type StepType = "native_task" | "external_action";
-
-interface MockStep {
-  id: string;
-  type: StepType;
-  title: string;
-  connector: string | null;
-  action: string | null;
-}
-
-const buildConnectorRequirements = (steps: MockStep[]) => {
-  const seen = new Set<string>();
-  const breakdown: { connector: string; action: string; step_title: string }[] = [];
-  for (const s of steps) {
-    if (s.type === "external_action" && s.connector) {
-      seen.add(s.connector);
-      breakdown.push({
-        connector: s.connector,
-        action: s.action ?? "unknown",
-        step_title: s.title,
-      });
-    }
-  }
-  return { connectors: Array.from(seen), breakdown };
-};
-
-describe("buildConnectorRequirements", () => {
-  it("TC-PB35: empty step list returns no connectors", () => {
-    const { connectors } = buildConnectorRequirements([]);
-    expect(connectors).toEqual([]);
-  });
-
-  it("TC-PB36: native_task steps do not contribute connectors", () => {
-    const steps: MockStep[] = [
-      { id: "1", type: "native_task", title: "Do research", connector: null, action: null },
-      { id: "2", type: "native_task", title: "Send proposal", connector: null, action: null },
+  it("shows the steps in order and the connectors they need", async () => {
+    tables.playbook_steps = [
+      external("post", "slack", { order_index: 3 }), external("repo", "github", { order_index: 2 }),
+      external("channel", "slack", { order_index: 4, action: null }), external("orphan", null, { order_index: 5 }), step("call"),
     ];
-    const { connectors } = buildConnectorRequirements(steps);
-    expect(connectors).toEqual([]);
+    const result = await run("get_playbook", { playbook_id: "new-deal" });
+    expect(result.steps.map((s: Row) => s.id)).toEqual(["call", "repo", "post", "channel", "orphan"]);
+    expect(result).toMatchObject({ step_count: 5, native_task_count: 1, external_action_count: 4 });
+    expect(result.connector_requirements.connectors).toEqual(["github", "slack"]);
+    expect(result.connector_requirements.breakdown).toEqual([
+      { connector: "github", action: "send", step_title: "repo" },
+      { connector: "slack", action: "send", step_title: "post" },
+      { connector: "slack", action: "unknown", step_title: "channel" },
+    ]);
   });
 
-  it("TC-PB37: a single external_action step returns its connector", () => {
-    const steps: MockStep[] = [
-      { id: "1", type: "external_action", title: "Notify team", connector: "slack", action: "send_message" },
+  it("needs no connectors when there are only tasks", async () => {
+    tables.playbook_steps = [step("call")];
+    expect((await run("get_playbook", { playbook_id: PB })).connector_requirements.connectors).toEqual([]);
+  });
+
+  it("shows its own runs, newest first", async () => {
+    const r = (id: string, created_at: string, fields: Row = {}): Row =>
+      ({ id, company_id: "ott", playbook_id: PB, customer_id: "acme", created_at, ...fields });
+    tables.playbook_runs = [
+      r("old", "2026-01-01"), r("new", "2026-02-01"), r("other-playbook", "2026-01-15", { playbook_id: "x" }),
+      r("no-customer", "2026-01-10", { customer_id: null }), r("theirs", "2026-03-01", { company_id: "other" }),
     ];
-    const { connectors } = buildConnectorRequirements(steps);
-    expect(connectors).toContain("slack");
-    expect(connectors).toHaveLength(1);
-  });
-
-  it("TC-PB38: duplicate connectors across steps are deduplicated", () => {
-    const steps: MockStep[] = [
-      { id: "1", type: "external_action", title: "Create channel", connector: "slack", action: "create_channel" },
-      { id: "2", type: "external_action", title: "Post message", connector: "slack", action: "send_message" },
-    ];
-    const { connectors } = buildConnectorRequirements(steps);
-    expect(connectors).toEqual(["slack"]);
-  });
-
-  it("TC-PB39: multiple distinct connectors all appear in the list", () => {
-    const steps: MockStep[] = [
-      { id: "1", type: "external_action", title: "Create repo", connector: "github", action: "create_repo" },
-      { id: "2", type: "external_action", title: "Notify team", connector: "slack", action: "send_message" },
-      { id: "3", type: "external_action", title: "Schedule kickoff", connector: "calendar", action: "create_event" },
-    ];
-    const { connectors } = buildConnectorRequirements(steps);
-    expect(connectors).toHaveLength(3);
-    expect(connectors).toContain("github");
-    expect(connectors).toContain("slack");
-    expect(connectors).toContain("calendar");
-  });
-
-  it("TC-PB40: breakdown includes all external_action steps, even duplicated connectors", () => {
-    const steps: MockStep[] = [
-      { id: "1", type: "external_action", title: "Create channel", connector: "slack", action: "create_channel" },
-      { id: "2", type: "external_action", title: "Post message", connector: "slack", action: "send_message" },
-    ];
-    const { breakdown } = buildConnectorRequirements(steps);
-    expect(breakdown).toHaveLength(2);
-    expect(breakdown[0].step_title).toBe("Create channel");
-    expect(breakdown[1].step_title).toBe("Post message");
-  });
-
-  it("TC-PB41: external_action step with null connector is excluded from requirements", () => {
-    const steps: MockStep[] = [
-      { id: "1", type: "external_action", title: "Orphan action", connector: null, action: "do_something" },
-    ];
-    const { connectors } = buildConnectorRequirements(steps);
-    expect(connectors).toEqual([]);
-  });
-
-  it("TC-PB42: mixed step list counts only external_action entries", () => {
-    const steps: MockStep[] = [
-      { id: "1", type: "native_task", title: "Research", connector: null, action: null },
-      { id: "2", type: "external_action", title: "Create repo", connector: "github", action: "create_repo" },
-      { id: "3", type: "native_task", title: "Send proposal", connector: null, action: null },
-    ];
-    const { connectors, breakdown } = buildConnectorRequirements(steps);
-    expect(connectors).toEqual(["github"]);
-    expect(breakdown).toHaveLength(1);
-  });
-});
-
-// ── Run status logic ─────────────────────────────────────────────────────────
-// Status is "partial" only on step errors, not because external actions exist.
-
-describe("Run status logic", () => {
-  const resolveRunStatus = (hasErrors: boolean) =>
-    hasErrors ? "partial" : "complete";
-
-  it("TC-PB43: no errors → status is 'complete'", () => {
-    expect(resolveRunStatus(false)).toBe("complete");
-  });
-
-  it("TC-PB44: step errors → status is 'partial'", () => {
-    expect(resolveRunStatus(true)).toBe("partial");
-  });
-
-  it("TC-PB45: having external actions does NOT make status 'partial'", () => {
-    // External actions emitted is expected behavior, not a failure.
-    // Status depends only on hasErrors.
-    const hasExternalActions = true;
-    const hasErrors = false;
-    expect(resolveRunStatus(hasErrors)).toBe("complete");
-    expect(hasExternalActions).toBe(true); // external actions present but run is still complete
-  });
-});
-
-// ── Due date offset calculation ───────────────────────────────────────────────
-
-describe("Due date offset from playbook start_date", () => {
-  const computeDueDate = (startDate: string, offset: number | null): string | null =>
-    offset != null ? addDays(startDate, offset) : null;
-
-  it("TC-PB46: null offset returns null (no due date)", () => {
-    expect(computeDueDate("2026-05-01", null)).toBeNull();
-  });
-
-  it("TC-PB47: offset of 0 returns the start date itself", () => {
-    expect(computeDueDate("2026-05-01", 0)).toBe("2026-05-01");
-  });
-
-  it("TC-PB48: offset of 1 returns start + 1 day", () => {
-    expect(computeDueDate("2026-05-01", 1)).toBe("2026-05-02");
-  });
-
-  it("TC-PB49: offset of 24 returns start + 24 days", () => {
-    expect(computeDueDate("2026-05-01", 24)).toBe("2026-05-25");
-  });
-
-  it("TC-PB50: two steps with different offsets produce correctly spaced due dates", () => {
-    const startDate = "2026-05-01";
-    const step1Due = computeDueDate(startDate, 2);
-    const step2Due = computeDueDate(startDate, 16);
-    expect(step1Due).toBe("2026-05-03");
-    expect(step2Due).toBe("2026-05-17");
-    // Verify spacing
-    const gap = (new Date(step2Due!).getTime() - new Date(step1Due!).getTime()) / 86_400_000;
-    expect(gap).toBe(14);
-  });
-});
-
-// ── Playbook slug uniqueness (format validation) ──────────────────────────────
-
-describe("Playbook slug format", () => {
-  const isValidSlug = (s: string) => /^[a-z0-9-]+$/.test(s) && !s.startsWith("-") && !s.endsWith("-");
-
-  it("TC-PB51: valid slugs pass", () => {
-    expect(isValidSlug("new-deal")).toBe(true);
-    expect(isValidSlug("web-project-2026")).toBe(true);
-    expect(isValidSlug("onboarding")).toBe(true);
-  });
-
-  it("TC-PB52: uppercase letters fail", () => {
-    expect(isValidSlug("New-Deal")).toBe(false);
-  });
-
-  it("TC-PB53: leading hyphen fails", () => {
-    expect(isValidSlug("-new-deal")).toBe(false);
-  });
-
-  it("TC-PB54: trailing hyphen fails", () => {
-    expect(isValidSlug("new-deal-")).toBe(false);
-  });
-
-  it("TC-PB55: spaces fail", () => {
-    expect(isValidSlug("new deal")).toBe(false);
-  });
-});
-
-// ── Step ordering ─────────────────────────────────────────────────────────────
-
-describe("Step ordering by order_index", () => {
-  type OrderedStep = { order_index: number; title: string };
-
-  const sortSteps = (steps: OrderedStep[]): OrderedStep[] =>
-    [...steps].sort((a, b) => a.order_index - b.order_index);
-
-  it("TC-PB56: steps are sorted ascending by order_index", () => {
-    const steps = [
-      { order_index: 3, title: "Step C" },
-      { order_index: 1, title: "Step A" },
-      { order_index: 2, title: "Step B" },
-    ];
-    const sorted = sortSteps(steps);
-    expect(sorted[0].title).toBe("Step A");
-    expect(sorted[1].title).toBe("Step B");
-    expect(sorted[2].title).toBe("Step C");
-  });
-
-  it("TC-PB57: steps already in order are unchanged", () => {
-    const steps = [
-      { order_index: 1, title: "Step A" },
-      { order_index: 2, title: "Step B" },
-    ];
-    expect(sortSteps(steps)[0].title).toBe("Step A");
-  });
-
-  it("TC-PB58: gaps in order_index values are fine — sort by value not position", () => {
-    const steps = [
-      { order_index: 10, title: "Step B" },
-      { order_index: 1, title: "Step A" },
-      { order_index: 100, title: "Step C" },
-    ];
-    const sorted = sortSteps(steps);
-    expect(sorted.map((s) => s.title)).toEqual(["Step A", "Step B", "Step C"]);
+    const ids = async (params: Row) => (await run("list_playbook_runs", params)).runs.map((x: Row) => x.id);
+    expect(await ids({})).toEqual(["new", "other-playbook", "no-customer", "old"]);
+    expect(await ids({ playbook_id: PB, customer_id: "acme" })).toEqual(["new", "old"]);
+    expect(await ids({ limit: 1 })).toEqual(["new"]);
+    expect((await run("get_playbook_run", { run_id: "old" })).run.id).toBe("old");
+    await expect(run("get_playbook_run", { run_id: "theirs" })).rejects.toThrow(/Run not found/);
   });
 });
