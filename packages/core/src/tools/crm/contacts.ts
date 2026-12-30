@@ -22,7 +22,7 @@ export const contactTools = {
     description:
       "Add a contact person to a customer organization. Contacts are individuals you interact with at that company.",
     parameters: z.object({
-      customer_id: z.string().uuid().describe("Customer UUID this contact belongs to"),
+      customer_id: z.guid().describe("Customer UUID this contact belongs to"),
       first_name: z.string().describe("Contact's first name"),
       last_name: z.string().describe("Contact's last name"),
       email: z.string().email().optional().describe("Email address"),
@@ -76,7 +76,7 @@ export const contactTools = {
     annotations: EDIT,
     description: "Update a contact's details.",
     parameters: z.object({
-      contact_id: z.string().uuid().describe("Contact UUID"),
+      contact_id: z.guid().describe("Contact UUID"),
       first_name: z.string().optional().describe("New first name"),
       last_name: z.string().optional().describe("New last name"),
       email: z.string().email().optional().describe("New email address"),
@@ -174,7 +174,7 @@ export const contactTools = {
       "On first call, returns a `conflict` with ARCHIVE / DELETE / CANCEL options. " +
       "Pass `resolution` after the user decides. Interaction history referencing this contact is preserved on archive.",
     parameters: z.object({
-      contact_id: z.string().uuid().describe("Contact UUID to remove."),
+      contact_id: z.guid().describe("Contact UUID to remove."),
       ...removeResolutionParams,
     }),
     handler: async (ctx: ToolContext, params: { contact_id: string; mode?: RemoveMode; resolution?: RemoveResolution }) => {

@@ -519,20 +519,23 @@ Tool: get_session_start
 Params: {}
 ```
 
-Then pull the morning feed briefing:
+It returns today's date and a list of tools to call. Call those tools
+together, with these two:
 
 ```
 Tool: get_feed_briefing
 Params: { max_headlines: 4 }
 ```
 
-These can run in parallel.
+```
+Tool: list_accounts
+Params: {}
+```
 
 ### Expected result
 
-The session start returns a cross-domain summary: task counts by status,
-overdue items, CRM pipeline activity, financial pulse, and suggested
-actions. The feed briefing returns top headlines from pinned feeds.
+Together they return task counts by status, overdue items, CRM pipeline
+activity, account balances, and top headlines from pinned feeds.
 
 ### What to explain after
 

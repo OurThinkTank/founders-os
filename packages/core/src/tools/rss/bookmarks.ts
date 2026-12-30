@@ -8,9 +8,35 @@
 
 import type { ToolMap } from "../register.js";
 import type { ToolContext } from "../../types/context.js";
+import { requireOk } from "../results.js";
 import { getCachedItemByIndex } from "./cache.js";
+import { decodeXml } from "./parser.js";
 import { BookmarkItemInput, ListBookmarksInput, RemoveBookmarkInput } from "./types.js";
 import { ADDITIVE, DESTRUCTIVE, READ_ONLY } from "../annotations.js";
+
+/**
+ * Before 1.10.0, ids were saved with their XML codes, such as "&#038;" for
+ * "&". Updates such an id, so saving the item again does not add a copy.
+ */
+async function updateOldGuid(ctx: ToolContext, feedUrl: string, guid: string): Promise<void> {
+  const { data, error } = await ctx.db
+    .from("feed_bookmarks")
+    .select("id, guid")
+    .eq("company_id", ctx.companyId)
+    .eq("user_id", ctx.userId)
+    .eq("feed_url", feedUrl);
+  requireOk("existing bookmarks", { error });
+  if (!data || data.some((b) => b.guid === guid)) return;
+  const old = data.find((b) => decodeXml(b.guid) === guid);
+  if (!old) return;
+  const { error: updateErr } = await ctx.db
+    .from("feed_bookmarks")
+    .update({ guid })
+    .eq("id", old.id)
+    .eq("company_id", ctx.companyId)
+    .eq("user_id", ctx.userId);
+  requireOk("existing bookmarks", { error: updateErr });
+}
 
 export const bookmarkTools: ToolMap = {
   // ──────────────────────────────────────────────────────────
@@ -54,6 +80,8 @@ export const bookmarkTools: ToolMap = {
       const catalog = feedRow
         ? (feedRow as Record<string, unknown>).feed_catalog as Record<string, unknown> | null
         : null;
+
+      await updateOldGuid(ctx, feed_url, item.guid);
 
       const { data: bookmark, error } = await supabase
         .from("feed_bookmarks")

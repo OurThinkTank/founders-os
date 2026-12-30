@@ -473,10 +473,10 @@ async function phaseBeforeArchive(
   supabase: SupabaseClient,
   companyId: string,
   customerId: string
-): Promise<string | null> {
+): Promise<{ phase: string; date: string } | null> {
   const { data, error } = await supabase
     .from("audit_log")
-    .select("before_state")
+    .select("before_state, created_at")
     .eq("company_id", companyId)
     .eq("entity_type", "customer")
     .eq("entity_id", customerId)
@@ -485,7 +485,7 @@ async function phaseBeforeArchive(
     .limit(1);
   if (error) throw new Error(`Failed to look up the customer's earlier phase: ${error.message}`);
   const phase = (data?.[0]?.before_state as { customer_phase?: string } | null)?.customer_phase;
-  return phase && CUSTOMER_PHASES.includes(phase) ? phase : null;
+  return phase && CUSTOMER_PHASES.includes(phase) ? { phase, date: String(data![0].created_at).slice(0, 10) } : null;
 }
 
 // Restores soft-deleted rows that went to the trash with their parent.
@@ -552,9 +552,11 @@ async function restoreOne(
   if (isArchived) {
     let activeValue = config.activeValue;
     if (entity_type === "customer") {
-      const phase = await phaseBeforeArchive(supabase, companyId, entity_id);
-      if (phase) activeValue = phase;
-      else note = `Its earlier phase is not on record, so it was set to "${activeValue}".`;
+      const earlier = await phaseBeforeArchive(supabase, companyId, entity_id);
+      if (earlier) {
+        activeValue = earlier.phase;
+        note = `Its phase was set back to "${earlier.phase}", as it was when archived on ${earlier.date}. Change it with update_customer if that is out of date.`;
+      } else note = `Its earlier phase is not on record, so it was set to "${activeValue}".`;
     }
     updates[config.archiveColumn] = activeValue;
     beforeState[config.archiveColumn] = entity[config.archiveColumn];
@@ -835,8 +837,7 @@ export const restoreTools: ToolMap = {
         .enum(ENTITY_TYPES)
         .describe("Type of entity to restore."),
       entity_id: z
-        .string()
-        .uuid()
+        .guid()
         .describe("UUID of the archived or soft-deleted entity."),
       new_name: z
         .string()
@@ -1018,8 +1019,7 @@ export const restoreTools: ToolMap = {
         .enum(ENTITY_TYPES)
         .describe("Type of soft-deleted entity to purge."),
       entity_id: z
-        .string()
-        .uuid()
+        .guid()
         .describe("UUID of the soft-deleted entity."),
       resolution: z
         .enum(["confirm", "cancel"])
@@ -1155,7 +1155,7 @@ export const restoreTools: ToolMap = {
       "Permanently and irreversibly delete many soft-deleted items at once (batch purge from the trash). Provide either an explicit `items` list (entity_type + entity_id pairs, e.g. gathered from list_deleted) OR filters: entity_type, older_than_days, only_demo (leftover demo/test fixtures), or all. On the first call it returns a confirmation conflict summarizing how many items of each type will be destroyed; pass resolution: \"confirm\" only after the user explicitly agrees. Only ever touches already-soft-deleted items; cascades to child rows the database cascades. Use restore_items to recover instead.",
     parameters: z.object({
       items: z
-        .array(z.object({ entity_type: z.enum(ENTITY_TYPES), entity_id: z.string().uuid() }))
+        .array(z.object({ entity_type: z.enum(ENTITY_TYPES), entity_id: z.guid() }))
         .optional()
         .describe("Explicit items to purge. Provide this OR filters."),
       entity_type: z.enum(ENTITY_TYPES).optional().describe("Filter: only this entity type."),
@@ -1255,7 +1255,7 @@ export const restoreTools: ToolMap = {
       "Restore many soft-deleted items at once (batch recover from the trash). Provide either an explicit `items` list (entity_type + entity_id pairs) OR filters: entity_type, older_than_days, or all. Restores are reversible - you can delete the items again - so this executes directly and returns a summary of what was recovered. Use purge_items to permanently delete instead.",
     parameters: z.object({
       items: z
-        .array(z.object({ entity_type: z.enum(ENTITY_TYPES), entity_id: z.string().uuid() }))
+        .array(z.object({ entity_type: z.enum(ENTITY_TYPES), entity_id: z.guid() }))
         .optional()
         .describe("Explicit items to restore. Provide this OR filters."),
       entity_type: z.enum(ENTITY_TYPES).optional().describe("Filter: only this entity type."),

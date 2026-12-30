@@ -605,8 +605,7 @@ export const checkpointTools: ToolMap = {
         .optional()
         .describe("Max ranked candidates to return (1-10). Defaults to 5."),
       checkpoint_id: z
-        .string()
-        .uuid()
+        .guid()
         .optional()
         .describe(
           "Return this exact checkpoint. Pass the one the user picked from a disambiguation " +

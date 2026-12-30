@@ -210,8 +210,7 @@ export const taskTools: ToolMap = {
         .optional()
         .describe("Tags for filtering and grouping (e.g. ['Q2', 'fundraising'])."),
       blocked_by_task_id: z
-        .string()
-        .uuid()
+        .guid()
         .optional()
         .describe(
           "UUID of a task that blocks this one. If status is not also set, a conflict asks which status to start with."
@@ -350,7 +349,7 @@ export const taskTools: ToolMap = {
     description:
       "Fetch a single task by ID, including all linked entities and notes.",
     parameters: z.object({
-      task_id: z.string().uuid().describe("Task UUID."),
+      task_id: z.guid().describe("Task UUID."),
     }),
     handler: async (ctx: ToolContext, { task_id }: { task_id: string }) => {
       // Verify task ownership first, then fetch links/notes (defense-in-depth)
@@ -411,7 +410,7 @@ export const taskTools: ToolMap = {
       "If the response contains a `conflict` field, the update was NOT applied. Present all options to the user " +
       "using an interactive chooser (AskUserQuestion) if available, then retry with the values of the option they pick.",
     parameters: z.object({
-      task_id: z.string().uuid().describe("Task UUID."),
+      task_id: z.guid().describe("Task UUID."),
       title: z.string().optional().describe("New title."),
       description: z.string().optional().describe("New description. Replaces the existing one."),
       status: z
@@ -562,7 +561,7 @@ export const taskTools: ToolMap = {
       "If the task is blocked by an incomplete task, a `conflict` response is returned. " +
       "Retry with resolution='confirm' to complete it anyway.",
     parameters: z.object({
-      task_id: z.string().uuid().describe("Task UUID to complete."),
+      task_id: z.guid().describe("Task UUID to complete."),
       completion_note: z.string().optional()
         .describe("Summary of what was done. AI agents should always provide this."),
       store_as_memory: z.boolean().optional()
@@ -711,7 +710,7 @@ export const taskTools: ToolMap = {
       "Pass `resolution` after the user decides. Links and notes stay with the task, so restoring it brings them back. " +
       "Archive sets archived_at and preserves everything.",
     parameters: z.object({
-      task_id: z.string().uuid().describe("Task UUID to remove."),
+      task_id: z.guid().describe("Task UUID to remove."),
       ...removeResolutionParams,
     }),
     handler: async (ctx: ToolContext, { task_id, mode, resolution }: { task_id: string; mode?: RemoveMode; resolution?: RemoveResolution }) => {
@@ -996,7 +995,7 @@ export const taskTools: ToolMap = {
       "Link a task to any FounderOS entity: customer, contact, transaction, contract, memory, or interaction. " +
       "A task can have multiple links. Duplicate links are silently ignored.",
     parameters: z.object({
-      task_id: z.string().uuid().describe("Task UUID."),
+      task_id: z.guid().describe("Task UUID."),
       entity_type: entityTypeEnum.describe(
         "Entity type: customer | contact | interaction | transaction | contract | memory"
       ),
@@ -1034,7 +1033,7 @@ export const taskTools: ToolMap = {
     annotations: DESTRUCTIVE,
     description: "Remove a specific entity link from a task.",
     parameters: z.object({
-      task_id: z.string().uuid().describe("Task UUID."),
+      task_id: z.guid().describe("Task UUID."),
       entity_type: entityTypeEnum.describe("Entity type to unlink."),
       entity_id: z.string().describe("Entity UUID to unlink."),
     }),
@@ -1122,7 +1121,7 @@ export const taskTools: ToolMap = {
       "Add a progress note to a task without changing its status. " +
       "Useful for logging updates, blockers, or partial progress mid-task.",
     parameters: z.object({
-      task_id: z.string().uuid().describe("Task UUID."),
+      task_id: z.guid().describe("Task UUID."),
       note: z.string().describe("The note content."),
     }),
     handler: async (ctx: ToolContext, { task_id, note }: { task_id: string; note: string }) => {
@@ -1161,7 +1160,7 @@ export const taskTools: ToolMap = {
       "A personal task can be assigned only to you, an AI agent, or nobody. " +
       "If the response contains a `conflict` field, the task was NOT assigned; present the options and retry with the chosen resolution.",
     parameters: z.object({
-      task_id: z.string().uuid().describe("Task UUID."),
+      task_id: z.guid().describe("Task UUID."),
       assigned_to: z
         .string()
         .describe(
@@ -1222,7 +1221,7 @@ export const taskTools: ToolMap = {
         .optional()
         .describe("Limit summary to one scope. Omit for combined view."),
       days: z
-        .union([z.literal(7), z.literal(14), z.literal(30)])
+        .literal([7, 14, 30])
         .optional()
         .describe("Upcoming window in days (7, 14, or 30). Defaults to 7."),
       timezone: z

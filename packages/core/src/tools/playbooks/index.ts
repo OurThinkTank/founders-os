@@ -412,7 +412,7 @@ export const playbookTools: ToolMap = {
       "via connected MCP tools like GitHub or Slack). All text fields support {{placeholder}} syntax. " +
       "Steps are ordered by order_index; append by using a value higher than existing steps.",
     parameters: z.object({
-      playbook_id: z.string().uuid().describe("Playbook UUID."),
+      playbook_id: z.guid().describe("Playbook UUID."),
       order_index: z
         .number()
         .int()
@@ -467,7 +467,7 @@ export const playbookTools: ToolMap = {
           "For external_action: the action to perform, e.g. 'create_repo', 'create_channel'."
         ),
       params: z
-        .record(z.unknown())
+        .record(z.string(), z.unknown())
         .optional()
         .describe(
           "For external_action: connector-specific parameters. Supports {{placeholders}}. " +
@@ -657,8 +657,7 @@ export const playbookTools: ToolMap = {
         .string()
         .describe("Playbook UUID or slug."),
       customer_id: z
-        .string()
-        .uuid()
+        .guid()
         .optional()
         .describe("Customer UUID to run this playbook for. Strongly recommended — enables placeholder resolution."),
       start_date: z
@@ -723,11 +722,9 @@ export const playbookTools: ToolMap = {
             : "No external connectors required.",
       };
 
-      const usesCustomer = steps.some((s) =>
-        /\{\{(customer|contact)\./.test(
-          JSON.stringify([s.title, s.description, s.fallback_task, s.params])
-        )
-      );
+      const stepText = JSON.stringify(steps.map((s) => [s.title, s.description, s.fallback_task, s.params]));
+      const usesPlaceholder = (name: string) => stepText.includes(`{{${name}`);
+      const usesCustomer = usesPlaceholder("customer.") || usesPlaceholder("contact.");
 
       // ── Preflight mode: return requirements without executing ──
       if (preflight_only) {
@@ -785,13 +782,28 @@ export const playbookTools: ToolMap = {
             .eq("is_primary", true)
             .eq("is_active", true)
             .is("deleted_at", null)
-            .single(),
+            .limit(1),
         ]);
 
         if (custRes.error)
           throw new Error(`Customer not found: ${custRes.error.message}`);
+        requireOk("primary contact", contactRes);
         customer = custRes.data as CustomerRow;
-        if (!contactRes.error) primaryContact = contactRes.data as ContactRow;
+        primaryContact = (contactRes.data?.[0] as ContactRow | undefined) ?? null;
+
+        const missing = !primaryContact
+          ? "a primary contact"
+          : usesPlaceholder("contact.primary.email") && !primaryContact.email
+            ? "an email address for the primary contact"
+            : null;
+        if (missing && usesPlaceholder("contact.")) {
+          return {
+            success: false,
+            message:
+              `This playbook fills in contact details, but "${customer.organization_name}" does not have ${missing}. ` +
+              "Nothing was created. Add it with add_contact or update_contact, then run the playbook again.",
+          };
+        }
       }
 
       const placeholders: PlaceholderContext = {
@@ -998,7 +1010,7 @@ export const playbookTools: ToolMap = {
     description:
       "Fetch the execution log and status of a specific playbook run.",
     parameters: z.object({
-      run_id: z.string().uuid().describe("Playbook run UUID."),
+      run_id: z.guid().describe("Playbook run UUID."),
     }),
     handler: async (ctx: ToolContext, { run_id }: { run_id: string }) => {
       const supabase = ctx.db;
@@ -1023,13 +1035,11 @@ export const playbookTools: ToolMap = {
       "List playbook execution history. Optionally filter by playbook or customer.",
     parameters: z.object({
       playbook_id: z
-        .string()
-        .uuid()
+        .guid()
         .optional()
         .describe("Filter to runs of a specific playbook."),
       customer_id: z
-        .string()
-        .uuid()
+        .guid()
         .optional()
         .describe("Filter to runs for a specific customer."),
       limit: z
@@ -1077,7 +1087,7 @@ export const playbookTools: ToolMap = {
       "Update any fields on a playbook step. Only provided fields are changed. " +
       "Use to refine a step's title, description, due_offset, assigned_to, or action params.",
     parameters: z.object({
-      step_id: z.string().uuid().describe("Playbook step UUID."),
+      step_id: z.guid().describe("Playbook step UUID."),
       order_index: z.number().int().optional().describe("New position in step sequence."),
       title: z.string().optional().describe("Updated title. Supports {{placeholders}}."),
       description: z.string().optional().describe("Updated description."),
@@ -1100,7 +1110,7 @@ export const playbookTools: ToolMap = {
         .string()
         .optional()
         .describe("Updated action for external_action steps. Pass empty string to clear."),
-      params: z.record(z.unknown()).optional().describe("Updated connector params."),
+      params: z.record(z.string(), z.unknown()).optional().describe("Updated connector params."),
       fallback_task: z.string().optional().describe("Updated fallback task title."),
     }),
     handler: async (ctx: ToolContext, rawParams: {
@@ -1182,7 +1192,7 @@ export const playbookTools: ToolMap = {
       "or deleting (recoverable for 30 days). On first call, returns a conflict with ARCHIVE / DELETE / CANCEL options. " +
       "Pass `resolution` after the user decides. Tasks already created by previous runs are not affected.",
     parameters: z.object({
-      step_id: z.string().uuid().describe("Playbook step UUID to remove."),
+      step_id: z.guid().describe("Playbook step UUID to remove."),
       ...removeResolutionParams,
     }),
     handler: async (ctx: ToolContext, { step_id, mode, resolution }: { step_id: string; mode?: RemoveMode; resolution?: RemoveResolution }) => {
