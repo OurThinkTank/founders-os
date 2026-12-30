@@ -237,6 +237,7 @@ export const customerTools = {
         .update(cleanUpdates)
         .eq("id", customer_id)
         .eq("company_id", ctx.companyId)
+        .is("deleted_at", null)
         .select()
         .single();
 

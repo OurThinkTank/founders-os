@@ -234,7 +234,7 @@ Org membership directory. Maps `FOUNDERS_OS_USER_ID` slugs to display names, mar
 
 `add_member`, `list_members`, `remove_member`, `set_member_owner`
 
-The owner of `FOUNDERS_OS_COMPANY_ID` is the default holder of financial access; others get access via `set_financial_access`.
+The owner of `FOUNDERS_OS_COMPANY_ID` is the default holder of financial access; others get access via `set_financial_access`. Until a company has an owner on record, any user without a member record is treated as its owner. After that, a user without a member record has no financial access.
 
 ---
 
@@ -242,7 +242,7 @@ The owner of `FOUNDERS_OS_COMPANY_ID` is the default holder of financial access;
 
 `get_audit_log` returns the structured audit trail across all domains (creates, updates, deletes, restores, financial access changes, playbook runs).
 
-`restore_item` reverses a soft delete on any soft-deleted record type, returning the record to its previous state. Use the audit log to find the original delete event and the entity ID to restore.
+`restore_item` reverses a soft delete on any soft-deleted record type, returning the record to its previous state. Restoring a customer also restores the contacts and interactions deleted with it. Use the audit log to find the original delete event and the entity ID to restore.
 
 ---
 

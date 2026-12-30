@@ -11,10 +11,10 @@
 //
 // Solo / env-var fallback:
 //   When ctx.isSoloMode is true (single-user self-hosted install
-//   where no real identity has been configured), or when no
-//   company_members row exists for the caller, access falls back
-//   to 'write' so existing single-user installs are completely
-//   unaffected.
+//   where no real identity has been configured), or when the
+//   caller has no company_members row and the company has no owner
+//   yet, access falls back to 'write' so single-user installs are
+//   unaffected. Once an owner exists, no row means no access.
 //
 // ToolContext migration status (2026-05-28):
 //   These helpers are fully contextual. Every public function
@@ -42,44 +42,75 @@ interface MemberRecord {
 
 async function getMemberRecord(
   ctx: ToolContext,
-  userId: string,
-  companyId: string
+  userId: string
 ): Promise<MemberRecord | null> {
   const { data, error } = await ctx.db
     .from("company_members")
     .select("id, user_id, is_owner, financial_access")
     .eq("user_id", userId)
-    .eq("company_id", companyId)
-    .single();
+    .eq("company_id", ctx.companyId)
+    .maybeSingle();
 
-  if (error || !data) return null;
-  return data as MemberRecord;
+  if (error) throw new Error(`Failed to check member access: ${error.message}`);
+  return data as MemberRecord | null;
+}
+
+async function hasOwner(ctx: ToolContext): Promise<boolean> {
+  const { count, error } = await ctx.db
+    .from("company_members")
+    .select("id", { count: "exact", head: true })
+    .eq("company_id", ctx.companyId)
+    .eq("is_owner", true);
+  if (error) throw new Error(`Failed to check company owners: ${error.message}`);
+  return (count ?? 0) > 0;
 }
 
 // ── Public helpers ────────────────────────────────────────────
 
 /**
- * Returns the calling user's financial access level.
- * Falls back to 'write' for solo installs or when no member row exists.
+ * Returns a user's owner status and financial access. A user with no member
+ * row has full access only while the company has no owner on record.
  */
+export async function getMemberAccess(
+  ctx: ToolContext,
+  userId: string
+): Promise<Pick<MemberRecord, "is_owner" | "financial_access">> {
+  const member = await getMemberRecord(ctx, userId);
+  if (member) return member;
+  return (await hasOwner(ctx))
+    ? { is_owner: false, financial_access: "none" }
+    : { is_owner: true, financial_access: "write" };
+}
+
+/** Returns the calling user's financial access level. */
 export async function getFinancialAccess(
   ctx: ToolContext
 ): Promise<FinancialAccessLevel> {
   if (ctx.isSoloMode) return "write";
-  const member = await getMemberRecord(ctx, ctx.userId, ctx.companyId);
-  if (!member) return "write"; // no row = solo/first-user, grant write
-  return member.financial_access;
+  return (await getMemberAccess(ctx, ctx.userId)).financial_access;
+}
+
+/** Returns true if the calling user is an owner of their company. */
+export async function isOwner(ctx: ToolContext): Promise<boolean> {
+  if (ctx.isSoloMode) return true;
+  return (await getMemberAccess(ctx, ctx.userId)).is_owner;
 }
 
 /**
- * Returns true if the calling user is an owner of their company.
- * Falls back to true for solo installs or when no member row exists.
+ * Records the calling owner in company_members if they have no row yet. Call
+ * it after an isOwner() check and before changing members, so the company
+ * always has an owner on record. Skipped in solo mode, where the user id is
+ * a placeholder that will change.
  */
-export async function isOwner(ctx: ToolContext): Promise<boolean> {
-  if (ctx.isSoloMode) return true;
-  const member = await getMemberRecord(ctx, ctx.userId, ctx.companyId);
-  if (!member) return true; // no row = solo/first-user, treat as owner
-  return member.is_owner;
+export async function ensureOwnerRecorded(ctx: ToolContext): Promise<void> {
+  if (ctx.isSoloMode || (await getMemberRecord(ctx, ctx.userId))) return;
+  const { error } = await ctx.db.from("company_members").insert({
+    company_id: ctx.companyId,
+    user_id: ctx.userId,
+    is_owner: true,
+    financial_access: "write",
+  });
+  if (error) throw new Error(`Failed to record the company owner: ${error.message}`);
 }
 
 /**

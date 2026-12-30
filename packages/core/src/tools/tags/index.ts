@@ -507,6 +507,7 @@ export const tagTools: ToolMap = {
         .from("tag_registry")
         .select("name, slug")
         .eq("id", tag_id)
+        .eq("company_id", companyId)
         .is("deleted_at", null)
         .single();
 
@@ -528,6 +529,7 @@ export const tagTools: ToolMap = {
           supabase
             .from("customers")
             .select("id", { count: "exact", head: true })
+            .eq("company_id", companyId)
             .contains("tags", [oldName])
             .is("deleted_at", null),
           supabase
@@ -770,6 +772,7 @@ export const tagTools: ToolMap = {
         .from("tag_registry")
         .select("name, slug, scope, created_by, company_id")
         .eq("id", tag_id)
+        .eq("company_id", companyId)
         .is("deleted_at", null)
         .single();
 
@@ -817,6 +820,7 @@ export const tagTools: ToolMap = {
         supabase
           .from("customers")
           .select("id", { count: "exact", head: true })
+          .eq("company_id", companyId)
           .contains("tags", [tag.name])
           .is("deleted_at", null),
         supabase

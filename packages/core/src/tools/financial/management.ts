@@ -11,7 +11,9 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 import { registerToolMap, type ToolMap } from "../register.js";
 import {
+  ensureOwnerRecorded,
   getFinancialAccess,
+  getMemberAccess,
   isOwner,
   isLastOwner,
   ownerPermissionError,
@@ -97,6 +99,8 @@ export const financialManagementTools: ToolMap = {
             "Add another owner first, then adjust your access if needed.",
         };
       }
+
+      await ensureOwnerRecorded(ctx);
 
       // Fetch the current state for the audit log before/after snapshot
       const { data: existing } = await ctx.db
@@ -191,27 +195,8 @@ export const financialManagementTools: ToolMap = {
       }
 
       // Owner checking another user
-      const { data, error } = await ctx.db
-        .from("company_members")
-        .select("user_id, is_owner, financial_access")
-        .eq("company_id", ctx.companyId)
-        .eq("user_id", targetId)
-        .single();
-
-      if (error || !data) {
-        return {
-          user_id: targetId,
-          financial_access: "write",
-          is_owner: true,
-          note: "No member record found — this user is operating in solo/owner mode with full write access.",
-        };
-      }
-
-      return {
-        user_id: data.user_id,
-        financial_access: data.financial_access,
-        is_owner: data.is_owner,
-      };
+      const { financial_access, is_owner } = await getMemberAccess(ctx, targetId);
+      return { user_id: targetId, financial_access, is_owner };
     },
   },
 

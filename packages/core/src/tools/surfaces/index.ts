@@ -342,7 +342,9 @@ export const surfaceTools: ToolMap = {
       // and a transaction). Both are company-scoped and apply the same
       // archived + deleted_at filters so the merged set stays consistent.
       let linkedTransactions: unknown[] = [];
-      if (entity_type === "customer") {
+      const hideTransactions =
+        entity_type === "customer" && (await getFinancialAccess(ctx)) === "none";
+      if (entity_type === "customer" && !hideTransactions) {
         const txSelect = "id, description, amount, date, customer_id, financial_categories(name)";
 
         // 4a. Direct attribution.
@@ -398,6 +400,7 @@ export const surfaceTools: ToolMap = {
         open_task_count: openTasks.length,
         recent_interactions: recentInteractions,
         linked_transactions: linkedTransactions,
+        ...(hideTransactions ? { linked_transactions_hidden: "no financial access" } : {}),
       };
     },
   },
@@ -462,9 +465,9 @@ export const surfaceTools: ToolMap = {
     }) => {
       // get_session_start fetches no data — it's a pointer tool. The one
       // exception is the schema check below: this tool hands the agent a list
-      // of six tools to call, every one of which fails against a database that
+      // of tools to call, every one of which fails against a database that
       // was never provisioned, so it is the right place to catch that before
-      // the user watches six failures in a row. The check is cached, so it
+      // the user watches them all fail in a row. The check is cached, so it
       // costs one query on the first call of the process and nothing after.
       const resolvedTz = getLocalTimezone(timezone);
       const today = getLocalDateStr(resolvedTz);
@@ -511,9 +514,8 @@ export const surfaceTools: ToolMap = {
               "responses into a single briefing.",
             format:
               "use time_of_day for the greeting (e.g. 'Good afternoon'). Order " +
-              "sections: watches that fired while away (the trigger_fires inbox) " +
-              "and unread notifications first, then overdue and blocked items, " +
-              "then upcoming work, then recent CRM activity, then feed headlines. " +
+              "sections: overdue and blocked items first, then upcoming work, " +
+              "then recent CRM activity, then feed headlines. " +
               "Apply the standard color conventions for status emphasis.",
             forbidden:
               "do not omit any tool from call_these_tools; do not assume morning " +
@@ -533,8 +535,6 @@ export const surfaceTools: ToolMap = {
         client_capabilities: resolvedClientCapabilities,
         contract_version: RENDERING_CONTRACT_VERSION,
         call_these_tools: [
-          "list_trigger_fires",
-          "list_notifications",
           "get_task_summary",
           "get_stuck_list",
           "get_dashboard",

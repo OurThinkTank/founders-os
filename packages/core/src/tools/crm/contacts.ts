@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { sanitizeSearchQuery } from "../../utils/sanitize.js";
 import { handleRemove, removeResolutionParams, type RemoveMode, type RemoveResolution } from "../remove.js";
+import { requireLiveRow } from "../filters.js";
 import type { ToolContext } from "../../types/context.js";
 import { ADDITIVE, DESTRUCTIVE, EDIT, READ_ONLY } from "../annotations.js";
 
@@ -34,6 +35,8 @@ export const contactTools = {
       role?: string;
       is_primary?: boolean;
     }) => {
+      await requireLiveRow(ctx, "customers", params.customer_id, "Customer");
+
       if (params.is_primary) {
         await ctx.db
           .from("contacts")
@@ -111,6 +114,7 @@ export const contactTools = {
         .update(cleanUpdates)
         .eq("id", contact_id)
         .eq("company_id", ctx.companyId)
+        .is("deleted_at", null)
         .select()
         .single();
 

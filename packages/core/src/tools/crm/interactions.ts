@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { conflict } from "../conflict.js";
 import { writeAuditLog } from "../audit.js";
+import { requireLiveRow } from "../filters.js";
 import type { ToolContext } from "../../types/context.js";
 import { ADDITIVE, DESTRUCTIVE, READ_ONLY } from "../annotations.js";
 
@@ -35,6 +36,9 @@ export const interactionTools = {
       body?: string;
       interaction_date?: string;
     }) => {
+      await requireLiveRow(ctx, "customers", params.customer_id, "Customer");
+      if (params.contact_id) await requireLiveRow(ctx, "contacts", params.contact_id, "Contact");
+
       const { data, error } = await ctx.db
         .from("interactions")
         .insert({

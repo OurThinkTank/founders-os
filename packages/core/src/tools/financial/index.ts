@@ -24,8 +24,9 @@ import { getLocalDateStr } from "../dates.js";
 import { getFinancialAccess, financialPermissionError } from "./access.js";
 import { writeAuditLog } from "../audit.js";
 import { handleRemove, removeResolutionParams, type RemoveMode, type RemoveResolution } from "../remove.js";
-import { tagFilterParams, resolveTagList } from "../filters.js";
+import { requireLiveRow, tagFilterParams, resolveTagList } from "../filters.js";
 import type { Render } from "../../types/render.js";
+import { findTransferPair, TRANSFER_IN, TRANSFER_OUT } from "./transfers.js";
 import type { ToolContext } from "../../types/context.js";
 import { validateTags } from "../tags/index.js";
 import { ADDITIVE, DESTRUCTIVE, EDIT, READ_ONLY } from "../annotations.js";
@@ -155,6 +156,8 @@ export const financialTools: ToolMap = {
         throw new Error(`Category not found: ${catErr?.message ?? "unknown error"}`);
 
       const signedAmount = cat.type === "income" ? Math.abs(amount) : -Math.abs(amount);
+
+      await requireLiveRow(ctx, "financial_accounts", account_id, "Account");
 
       // Optional customer attribution. These tools run as the service role
       // (RLS bypassed), so this app-layer check is the tenant boundary:
@@ -630,12 +633,16 @@ export const financialTools: ToolMap = {
         return { error: "Cannot transfer to the same account: from_account_id and to_account_id must differ" };
       }
 
+      await requireLiveRow(ctx, "financial_accounts", from_account_id, "From account");
+      await requireLiveRow(ctx, "financial_accounts", to_account_id, "To account");
+      await requireLiveRow(ctx, "financial_categories", category_id, "Category");
+
       const { data: outflow, error: outErr } = await ctx.db.rpc(
         "create_financial_transaction",
         {
           p_company_id: ctx.companyId,
           p_date: date,
-          p_description: `Transfer out: ${description}`,
+          p_description: `${TRANSFER_OUT}${description}`,
           p_amount: -Math.abs(amount),
           p_category_id: category_id,
           p_account_id: from_account_id,
@@ -650,7 +657,7 @@ export const financialTools: ToolMap = {
         {
           p_company_id: ctx.companyId,
           p_date: date,
-          p_description: `Transfer in: ${description}`,
+          p_description: `${TRANSFER_IN}${description}`,
           p_amount: Math.abs(amount),
           p_category_id: category_id,
           p_account_id: to_account_id,
@@ -999,6 +1006,9 @@ export const financialTools: ToolMap = {
           return data;
         },
         deleteFn: async () => {
+          // Find the other leg first, so a failed lookup changes nothing.
+          const paired = deleteBoth ? await findTransferPair(ctx, tx, "live") : null;
+
           // Soft-delete this transaction (reverses balance via RPC)
           const { error } = await ctx.db.rpc("soft_delete_financial_transaction", {
             p_company_id: ctx.companyId,
@@ -1006,79 +1016,65 @@ export const financialTools: ToolMap = {
           });
           if (error) throw new Error(`Failed to delete transaction: ${error.message}`);
 
-          // If delete_both, also soft-delete the paired transfer leg
-          if (deleteBoth && tx.transfer_to_account_id) {
-            const { data: paired } = await ctx.db
-              .from("financial_transactions")
-              .select("id, date, description, amount, account_id")
-              .eq("company_id", ctx.companyId)
-              .eq("transfer_to_account_id", tx.account_id)
-              .eq("account_id", tx.transfer_to_account_id)
-              .eq("date", tx.date)
-              .neq("id", transaction_id)
-              .is("deleted_at", null)
-              .limit(1)
-              .single();
-
-            if (paired) {
-              const { error: pairErr } = await ctx.db.rpc("soft_delete_financial_transaction", {
-                p_company_id: ctx.companyId,
-                p_transaction_id: paired.id,
-              });
-              if (pairErr) {
-                const manualAction = `The paired transfer leg still needs to be deleted manually to restore correct balances.`;
-                const incidentMarkdown =
-                  `**Paired transaction did not delete cleanly**\n\n` +
-                  `The primary transaction was deleted, but its paired transfer leg ` +
-                  `could not be removed. Account balances will be inconsistent until ` +
-                  `the pair is cleared.\n\n` +
-                  `**What happened:** ${pairErr.message}\n\n` +
-                  `**You will need to:** ${manualAction}`;
-                const render: Render = {
-                  tier_1: {
-                    format_hint: "incident",
-                    instructions: {
-                      scope:
-                        "show that the primary delete succeeded but its paired " +
-                        "transfer leg did not. Lead with the manual action; show " +
-                        "the error message so the user can understand what went wrong.",
-                      format:
-                        "danger / red header per the standard color conventions; the " +
-                        "manual action is the prominent call-to-action; the error " +
-                        "message appears as plain prose beneath.",
-                      forbidden:
-                        "do not bury the manual action - balances are inconsistent " +
-                        "until the user acts; do not paraphrase the error message.",
-                    },
+          // Soft-delete the paired transfer leg
+          if (paired) {
+            const { error: pairErr } = await ctx.db.rpc("soft_delete_financial_transaction", {
+              p_company_id: ctx.companyId,
+              p_transaction_id: paired.id,
+            });
+            if (pairErr) {
+              const manualAction = `The paired transfer leg still needs to be deleted manually to restore correct balances.`;
+              const incidentMarkdown =
+                `**Paired transaction did not delete cleanly**\n\n` +
+                `The primary transaction was deleted, but its paired transfer leg ` +
+                `could not be removed. Account balances will be inconsistent until ` +
+                `the pair is cleared.\n\n` +
+                `**What happened:** ${pairErr.message}\n\n` +
+                `**You will need to:** ${manualAction}`;
+              const render: Render = {
+                tier_1: {
+                  format_hint: "incident",
+                  instructions: {
+                    scope:
+                      "show that the primary delete succeeded but its paired " +
+                      "transfer leg did not. Lead with the manual action; show " +
+                      "the error message so the user can understand what went wrong.",
+                    format:
+                      "danger / red header per the standard color conventions; the " +
+                      "manual action is the prominent call-to-action; the error " +
+                      "message appears as plain prose beneath.",
+                    forbidden:
+                      "do not bury the manual action - balances are inconsistent " +
+                      "until the user acts; do not paraphrase the error message.",
                   },
-                  tier_3: {
-                    markdown: incidentMarkdown,
-                  },
-                  do_not: [
-                    "Do not invent new color meanings; use the standard color conventions.",
-                  ],
-                };
-                return {
-                  partial_failure: true,
-                  deleted_id: transaction_id,
-                  paired_delete_error: pairErr.message,
-                  manual_action_required: manualAction,
-                  render,
-                };
-              }
-              await writeAuditLog(ctx, {
-                action: "delete_financial_transaction",
-                entity_type: "financial_transaction",
-                entity_id: paired.id,
-                before_state: {
-                  date: (paired as { date: string }).date,
-                  description: (paired as { description: string }).description,
-                  amount: (paired as { amount: number }).amount,
-                  account_id: (paired as { account_id: string }).account_id,
                 },
-                metadata: { paired_with: transaction_id, force_mode: "delete_both" },
-              });
+                tier_3: {
+                  markdown: incidentMarkdown,
+                },
+                do_not: [
+                  "Do not invent new color meanings; use the standard color conventions.",
+                ],
+              };
+              return {
+                partial_failure: true,
+                deleted_id: transaction_id,
+                paired_delete_error: pairErr.message,
+                manual_action_required: manualAction,
+                render,
+              };
             }
+            await writeAuditLog(ctx, {
+              action: "delete_financial_transaction",
+              entity_type: "financial_transaction",
+              entity_id: paired.id,
+              before_state: {
+                date: paired.date,
+                description: paired.description,
+                amount: paired.amount,
+                account_id: paired.account_id,
+              },
+              metadata: { paired_with: transaction_id, force_mode: "delete_both" },
+            });
           }
         },
       });

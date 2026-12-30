@@ -36,6 +36,9 @@ jobs:
       - name: Build
         run: npm run build
 
+      - name: Test
+        run: npm test
+
       # Trusted publishing (OIDC) + staged publishing: npm exchanges this job's
       # GitHub OIDC token (id-token: write above) for a short-lived token, so
       # there is no NPM_TOKEN secret. That token can only STAGE a version; a

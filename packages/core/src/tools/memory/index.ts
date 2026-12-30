@@ -411,18 +411,28 @@ export const memoryTools: ToolMap = {
       // Fetch the memory first — needed for audit log and conflict preview
       const { data: mem, error: fetchErr } = await ctx.db
         .from("memories")
-        .select("id, user_id, scope, project, content, created_at")
+        .select("id, user_id, scope, project, content, created_by, created_at")
         .eq("id", memory_id)
+        .eq("company_id", ctx.companyId)
         .or(`user_id.eq.${userId},user_id.eq.org`)
         .single();
 
       if (fetchErr) throw new Error(`Memory not found: ${fetchErr.message}`);
+
+      // Org memories can only be deleted by their creator
+      if (mem.scope === "org" && mem.created_by !== userId) {
+        throw new Error(
+          `Cannot delete org memory created by another user. ` +
+          `Memory was created by '${mem.created_by ?? "unknown"}', you are '${userId}'.`
+        );
+      }
 
       if (confirmed) {
         const { error } = await ctx.db
           .from("memories")
           .delete()
           .eq("id", memory_id)
+          .eq("company_id", ctx.companyId)
           .or(`user_id.eq.${userId},and(user_id.eq.org,created_by.eq.${userId})`);
         if (error) throw new Error(`Failed to delete memory: ${error.message}`);
 
@@ -448,6 +458,7 @@ export const memoryTools: ToolMap = {
           .from("memories")
           .delete()
           .eq("id", memory_id)
+          .eq("company_id", ctx.companyId)
           .eq("user_id", userId);
         if (error) throw new Error(`Failed to delete memory: ${error.message}`);
         return { deleted: true, memory_id };
@@ -521,6 +532,7 @@ export const memoryTools: ToolMap = {
         .from("memories")
         .select("id, user_id, scope, project, content, created_by, created_at")
         .eq("id", memory_id)
+        .eq("company_id", ctx.companyId)
         .or(`user_id.eq.${userId},user_id.eq.org`)
         .single();
 
@@ -584,6 +596,7 @@ export const memoryTools: ToolMap = {
         .from("memories")
         .update(updatePayload)
         .eq("id", memory_id)
+        .eq("company_id", ctx.companyId)
         .or(ownershipFilter)
         .select("id, user_id, scope, project, content, created_at, updated_at")
         .single();

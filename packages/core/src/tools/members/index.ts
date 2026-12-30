@@ -12,6 +12,7 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 import { registerToolMap, type ToolMap } from "../register.js";
 import {
+  ensureOwnerRecorded,
   isOwner,
   isLastOwner,
   ownerPermissionError,
@@ -115,6 +116,7 @@ export const memberTools: ToolMap = {
     ) => {
       if (!(await isOwner(ctx))) return ownerPermissionError();
 
+      await ensureOwnerRecorded(ctx);
       const companyId = ctx.companyId;
 
       // Check if already exists
@@ -203,6 +205,7 @@ export const memberTools: ToolMap = {
         };
       }
 
+      await ensureOwnerRecorded(ctx);
       const companyId = ctx.companyId;
 
       // Fetch current state for audit snapshot
@@ -287,6 +290,7 @@ export const memberTools: ToolMap = {
         };
       }
 
+      await ensureOwnerRecorded(ctx);
       const companyId = ctx.companyId;
 
       // Fetch before state for audit log

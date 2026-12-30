@@ -1,0 +1,31 @@
+# Builds and tests both packages on every pull request.
+
+name: Test
+
+on:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    env:
+      FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+
+      - name: Install dependencies
+        run: npm ci
+
+      # mcp-server tests import core's built dist, so build before testing.
+      - name: Build
+        run: npm run build
+
+      - name: Test
+        run: npm test

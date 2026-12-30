@@ -21,7 +21,7 @@ Driven by `.github/workflows/publish.yml`, which fires when a GitHub release is 
 1. Land everything for the release on `develop` and confirm it is green (`npm test` from the root runs both packages).
 2. Open a PR `develop` -> `main` and merge once reviewed.
 3. On `main`, create a GitHub release with a tag of the form `vX.Y.Z` (the leading `v` is stripped by CI).
-4. CI then, in order: syncs all package versions from the tag, runs `npm ci`, builds, stages core, pins mcp-server's core dependency to the exact version, stages mcp-server, and builds the standalone setup page and attaches it to the release as an asset. The run summary lists what to approve.
+4. CI then, in order: syncs all package versions from the tag, runs `npm ci`, builds, runs the tests, stages core, pins mcp-server's core dependency to the exact version, stages mcp-server, and builds the standalone setup page and attaches it to the release as an asset. The run summary lists what to approve.
 5. Approve both staged versions with 2FA, **core first, then mcp-server**. Use the Approve action on npmjs.com, or `npm stage list` then `npm stage approve <stage-id>`. Approving mcp-server first would briefly make it installable while its pinned core version is not.
 6. Confirm with `npm view @ourthinktank/founders-os dist-tags`.
 
