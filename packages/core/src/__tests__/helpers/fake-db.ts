@@ -3,6 +3,8 @@
 export type Row = Record<string, any>;
 type Filter = (row: Row) => boolean;
 
+/** Supabase returns at most this many rows per request, without an error. */
+const MAX_ROWS = 1000;
 const NO_ROW = "JSON object requested, multiple (or no) rows returned";
 
 /** Splits a PostgREST filter list on commas outside parentheses. */
@@ -43,6 +45,7 @@ class FakeQuery {
   private op: "select" | "insert" | "update" | "delete" | "upsert" | null = null;
   private payload: any = null;
   private head = false;
+  private skip = 0;
   private max = Infinity;
   private mode: "many" | "single" | "maybe" = "many";
 
@@ -101,6 +104,7 @@ class FakeQuery {
   }
   order() { return this; }
   limit(n: number) { this.max = n; return this; }
+  range(from: number, to: number) { this.skip = from; this.max = to - from + 1; return this; }
   single() { this.mode = "single"; return this; }
   maybeSingle() { this.mode = "maybe"; return this; }
 
@@ -139,7 +143,8 @@ class FakeQuery {
     }
 
     const count = data.length;
-    data = data.slice(0, this.max).map((r) => ({ ...r }));
+    const max = this.op === "select" ? Math.min(this.max, MAX_ROWS) : this.max;
+    data = data.slice(this.skip, this.skip + max).map((r) => ({ ...r }));
 
     if (this.mode !== "many") {
       if (data.length === 1) return { data: data[0], error: null };

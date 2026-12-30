@@ -84,6 +84,32 @@ describe("get_pl_report", () => {
   it("uses the monthly totals for whole months", async () => {
     expect(await run(financialTools, "get_pl_report", { from_date: "2026-03-01", to_date: "2026-03-31" })).toMatchObject({ total_income: 900 });
   });
+
+  // 700 customers with income and an expense in one month: 1,400 rows.
+  const customerRows = () => Array.from({ length: 700 }, (_, i) => String(i)).flatMap((id) => [
+    { company_id: "ott", month: "2026-03-01", category: "Sales", category_type: "income", total: 100, customer_id: id, customer_name: id },
+    { company_id: "ott", month: "2026-03-01", category: "Hosting", category_type: "expense", total: -40, customer_id: id, customer_name: id },
+  ]);
+  it("counts every customer when there are more rows than one response holds", async () => {
+    tables.financial_pl_by_customer_summary = customerRows();
+    const out = await run(financialTools, "get_pl_report", { from_date: "2026-03-01", to_date: "2026-03-31", group_by_customer: true });
+    expect(out).toMatchObject({ total_income: 70_000, total_expenses: 28_000, net: 42_000 });
+    expect(out.by_customer).toHaveLength(700);
+  });
+  it("counts every category when there are more rows than one response holds", async () => {
+    tables.financial_pl_summary = customerRows();
+    expect(await run(financialTools, "get_pl_report", { from_date: "2026-03-01", to_date: "2026-03-31" }))
+      .toMatchObject({ total_income: 70_000, total_expenses: 28_000, net: 42_000 });
+    const year = new Date().getUTCFullYear();
+    tables.financial_pl_summary = customerRows().map((r) => ({ ...r, month: `${year}-01-01` }));
+    expect(await run(financialTools, "get_financial_summary", {}))
+      .toMatchObject({ ytd_income: 70_000, ytd_expenses: 28_000, ytd_net: 42_000 });
+  });
+  it.each(["financial_pl_summary", "financial_pl_by_customer_summary"])("reports an error when %s cannot be read", async (view) => {
+    failOn(view);
+    const params = { from_date: "2026-03-01", to_date: "2026-03-31", group_by_customer: view.includes("customer") };
+    await expect(run(financialTools, "get_pl_report", params)).rejects.toThrow(/timeout/);
+  });
 });
 
 describe("list_tasks", () => {

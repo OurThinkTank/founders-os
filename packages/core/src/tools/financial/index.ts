@@ -98,6 +98,27 @@ export function rollupByCustomer(
     });
 }
 
+/**
+ * Reads every row of a query. The Data API caps each response (1,000 rows by
+ * default) without an error, which would make totals too low. The query needs
+ * an order that is the same on every page, with no ties.
+ */
+async function readAllRows<T>(
+  query: () => { range(from: number, to: number): PromiseLike<{ data: unknown; error: { message: string } | null }> },
+  errorPrefix: string
+): Promise<T[]> {
+  const PAGE = 1000;
+  const rows: T[] = [];
+  for (;;) {
+    const { data, error } = await query().range(rows.length, rows.length + PAGE - 1);
+    if (error) throw new Error(`${errorPrefix}: ${error.message}`);
+    const page = (data ?? []) as T[];
+    // A server may cap pages below PAGE, so only an empty page is the end.
+    if (page.length === 0) return rows;
+    rows.push(...page);
+  }
+}
+
 /** True when a date range starts on the first and ends on the last day of a month. */
 function coversWholeMonths(from: string, to: string): boolean {
   const dayAfter = new Date(`${to}T00:00:00Z`);
@@ -819,31 +840,32 @@ export const financialTools: ToolMap = {
         // up from the transactions themselves.
         data = await sumTransactions(ctx, from_date, to_date, customer_id, usesByCustomerView);
       } else if (usesByCustomerView) {
-        let q = ctx.db
-          .from("financial_pl_by_customer_summary")
-          .select("month, category, category_type, total, customer_id, customer_name")
-          .eq("company_id", ctx.companyId)
-          .gte("month", from_date)
-          .lte("month", to_date)
-          .order("month", { ascending: false })
-          .order("category_type")
-          .order("category");
-        if (customer_id) q = q.eq("customer_id", customer_id);
-        const { data: byCustData, error: byCustErr } = await q;
-        if (byCustErr) throw new Error(`Failed to get P&L report: ${byCustErr.message}`);
-        data = (byCustData ?? []) as PlRow[];
+        data = await readAllRows<PlRow>(() => {
+          const q = ctx.db
+            .from("financial_pl_by_customer_summary")
+            .select("month, category, category_type, total, customer_id, customer_name")
+            .eq("company_id", ctx.companyId)
+            .gte("month", from_date)
+            .lte("month", to_date)
+            .order("month", { ascending: false })
+            .order("category_type")
+            .order("category")
+            .order("customer_id");
+          return customer_id ? q.eq("customer_id", customer_id) : q;
+        }, "Failed to get P&L report");
       } else {
-        const { data: catData, error: catErr } = await ctx.db
-          .from("financial_pl_summary")
-          .select("month, category, category_type, total")
-          .eq("company_id", ctx.companyId)
-          .gte("month", from_date)
-          .lte("month", to_date)
-          .order("month", { ascending: false })
-          .order("category_type")
-          .order("category");
-        if (catErr) throw new Error(`Failed to get P&L report: ${catErr.message}`);
-        data = (catData ?? []) as PlRow[];
+        data = await readAllRows<PlRow>(
+          () => ctx.db
+            .from("financial_pl_summary")
+            .select("month, category, category_type, total")
+            .eq("company_id", ctx.companyId)
+            .gte("month", from_date)
+            .lte("month", to_date)
+            .order("month", { ascending: false })
+            .order("category_type")
+            .order("category"),
+          "Failed to get P&L report"
+        );
       }
 
       const income = data
@@ -1111,33 +1133,37 @@ export const financialTools: ToolMap = {
         : new Date().getUTCFullYear();
       const ytdStart = `${currentYear}-01-01`;
 
-      const [accountsResult, plResult] = await Promise.all([
+      const [accountsResult, plRows] = await Promise.all([
         ctx.db
           .from("financial_accounts")
           .select("name, balance")
           .eq("company_id", ctx.companyId)
           .eq("archived", false)
           .is("deleted_at", null),
-        ctx.db
-          .from("financial_pl_summary")
-          .select("category_type, total")
-          .eq("company_id", ctx.companyId)
-          .gte("month", ytdStart),
+        readAllRows<{ category_type: string; total: number | string }>(
+          () => ctx.db
+            .from("financial_pl_summary")
+            .select("category_type, total")
+            .eq("company_id", ctx.companyId)
+            .gte("month", ytdStart)
+            .order("month")
+            .order("category_type")
+            .order("category"),
+          "Failed to fetch P&L"
+        ),
       ]);
 
       if (accountsResult.error)
         throw new Error(`Failed to fetch accounts: ${accountsResult.error.message}`);
-      if (plResult.error)
-        throw new Error(`Failed to fetch P&L: ${plResult.error.message}`);
 
       const totalAssets = (accountsResult.data ?? []).reduce(
         (s, a) => s + Number(a.balance),
         0
       );
-      const ytdIncome = (plResult.data ?? [])
+      const ytdIncome = plRows
         .filter((r) => r.category_type === "income")
         .reduce((s, r) => s + Number(r.total), 0);
-      const ytdExpenses = (plResult.data ?? [])
+      const ytdExpenses = plRows
         .filter((r) => r.category_type === "expense")
         .reduce((s, r) => s + Math.abs(Number(r.total)), 0);
 
